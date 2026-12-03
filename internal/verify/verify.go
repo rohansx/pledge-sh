@@ -179,6 +179,9 @@ func (s *Session) Run(ctx context.Context, repoDir string, rig *stack.Rig, opts 
 			content = s.CertPEM
 		case "key":
 			content = s.KeyPEM
+		case "certkey":
+			// One PEM file holding the certificate followed by its key (HAProxy "crt").
+			content = append(append([]byte{}, s.CertPEM...), s.KeyPEM...)
 		}
 		mode := os.FileMode(0o644)
 		if f.Mode != 0 {
@@ -206,6 +209,15 @@ func (s *Session) Run(ctx context.Context, repoDir string, rig *stack.Rig, opts 
 			}
 			mounts = append(mounts, sandbox.Mount{Host: host, Container: f.Container})
 		}
+	}
+
+	if rig.SessionDir != "" {
+		host := filepath.Join(s.dir, "session")
+		if err := os.MkdirAll(host, 0o777); err != nil {
+			return nil, err
+		}
+		os.Chmod(host, 0o777)
+		mounts = append(mounts, sandbox.Mount{Host: host, Container: rig.SessionDir, RW: true})
 	}
 
 	img := rig.Image
@@ -302,9 +314,13 @@ func (s *Session) Run(ctx context.Context, repoDir string, rig *stack.Rig, opts 
 	// Cross-check the client's view against what the server logged.
 	if rig.ServerLog != "" {
 		out, _ := s.D.Exec(ctx, c.ID, "cat", rig.ServerLog)
-		t := harness.Test{ID: "S1", Name: "Server log agrees with the client", Expected: rep.Negotiated + " in the server's log"}
-		t.Pass = rep.Negotiated != "" && strings.Contains(out, rep.Negotiated)
-		t.Observed = map[bool]string{true: rep.Negotiated + " logged", false: "not logged"}[t.Pass]
+		want := rep.HandshakeGroup
+		if want == "" {
+			want = rep.Negotiated
+		}
+		t := harness.Test{ID: "S1", Name: "Server log agrees with the client", Expected: want + " in the server's log"}
+		t.Pass = want != "" && strings.Contains(strings.ToLower(out), strings.ToLower(want))
+		t.Observed = map[bool]string{true: want + " logged", false: "not logged"}[t.Pass]
 		if b, ok := opts.Baseline.Test("S1"); ok {
 			t.Before = b.Observed
 		}

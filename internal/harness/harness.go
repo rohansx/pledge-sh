@@ -73,19 +73,22 @@ type Test struct {
 
 // Report is the JSON result of a run.
 type Report struct {
-	HarnessVersion    string         `json:"harness_version"`
-	Target            string         `json:"target"`
-	ServerName        string         `json:"server_name"`
-	Profile           policy.Profile `json:"profile"`
-	KX                policy.KX      `json:"policy"`
-	Pass              bool           `json:"pass"`
-	Negotiated        string         `json:"negotiated_group"` // what a modern client gets
-	Tests             []Test         `json:"tests"`
-	ChainSHA256       []string       `json:"chain_sha256,omitempty"`
-	LeafKeyType       string         `json:"leaf_key_type,omitempty"`
-	TranscriptsSHA256 string         `json:"transcripts_sha256"`
-	StartedAt         time.Time      `json:"started_at"`
-	DurationMS        int64          `json:"duration_ms"`
+	HarnessVersion string         `json:"harness_version"`
+	Target         string         `json:"target"`
+	ServerName     string         `json:"server_name"`
+	Profile        policy.Profile `json:"profile"`
+	KX             policy.KX      `json:"policy"`
+	Pass           bool           `json:"pass"`
+	Negotiated     string         `json:"negotiated_group"` // what a modern client gets
+	// HandshakeGroup is what the one complete handshake negotiated; it is the
+	// group the server's own log must show.
+	HandshakeGroup    string    `json:"handshake_group,omitempty"`
+	Tests             []Test    `json:"tests"`
+	ChainSHA256       []string  `json:"chain_sha256,omitempty"`
+	LeafKeyType       string    `json:"leaf_key_type,omitempty"`
+	TranscriptsSHA256 string    `json:"transcripts_sha256"`
+	StartedAt         time.Time `json:"started_at"`
+	DurationMS        int64     `json:"duration_ms"`
 
 	// Transcripts is the full handshake output. It is stored separately and
 	// referenced by hash, never inlined in the JSON report.
@@ -244,6 +247,11 @@ func Run(opts Options) (*Report, error) {
 	case kx.TLS12 == "disable":
 		t6.Expected = "refused"
 		t6.Pass = !res.Connected()
+	case len(kx.Classical) == 0:
+		// TLS 1.2 has no hybrid, so a profile that keeps no classical group
+		// leaves a TLS 1.2 client nothing to negotiate.
+		t6.Expected = "refused (the profile keeps no classical group)"
+		t6.Pass = !res.Connected()
 	case haveBase6:
 		t6.Expected = base6.Observed + " (unchanged from baseline)"
 		t6.Pass = t6.Observed == base6.Observed
@@ -261,6 +269,9 @@ func Run(opts Options) (*Report, error) {
 	hs, _ := probe.Handshake(opts.Addr, opts.ServerName, all, 0)
 	fmt.Fprintf(&r.transcript, "### crypto/tls full handshake\n=> %+v\n\n", hs)
 	rep.ChainSHA256, rep.LeafKeyType = hs.ChainSHA256, hs.LeafKeyType
+	if hs.Connected {
+		rep.HandshakeGroup = hs.Group.String()
+	}
 
 	// T7: config test and health check.
 	t7 := Test{ID: "T7", Name: "Config test and health check", Expected: "config test passes and service answers", Pass: true}

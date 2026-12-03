@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/pledge-dev/pledge/internal/cli"
+	_ "github.com/pledge-dev/pledge/internal/eval"  // pledge eval
 	_ "github.com/pledge-dev/pledge/internal/serve" // pledge serve
 )
 

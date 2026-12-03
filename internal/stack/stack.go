@@ -42,6 +42,8 @@ type FixContext struct {
 	LastReport *harness.Report // result of the previous attempt, if any
 	LastLog    string          // build or start-up log of the previous attempt
 	Live       LiveFacts       // read from the running baseline container
+	// Policy is the whole policy, for recipes beyond TLS key exchange.
+	Policy *policy.Policy
 }
 
 // LiveFacts are read from a running container, not from configuration.
@@ -90,7 +92,7 @@ type DirMount struct {
 type FileMount struct {
 	Container string
 	Content   []byte // literal content, unless Cert is set
-	Cert      string // "cert" | "key" | "chain": the job's throwaway certificate
+	Cert      string // "cert" | "key" | "chain" | "certkey" (cert then key in one PEM): the job's throwaway certificate
 	Mode      uint32
 }
 
@@ -108,6 +110,13 @@ type Rig struct {
 	Port       int
 	ServerName string
 	HealthPath string
+
+	// SessionDir, when set, is a container path where a writable directory is
+	// mounted that persists between the baseline run and the run on the
+	// branch of one job. Rigs use it for throwaway state that must stay the
+	// same across both runs, such as SSH host keys generated inside the
+	// container. It never holds repository content.
+	SessionDir string
 
 	// Suite names the test suite that judges this rig. Empty means the TLS
 	// key exchange harness; other layers register theirs with verify.RegisterSuite.
@@ -216,6 +225,9 @@ func AffectedClients(baseline *harness.Report, kx policy.KX) []string {
 		if ok && t.Observed == "connected" && t.Expected == "refused" {
 			out = append(out, fmt.Sprintf("Clients that offer only %s (TLS 1.3) are refused under the %s profile.", names[id], kx.Profile))
 		}
+	}
+	if t, ok := baseline.Test("T6"); ok && t.Observed == "connected" && (len(kx.Classical) == 0 || kx.TLS12 == "disable") {
+		out = append(out, fmt.Sprintf("TLS 1.2 clients are refused under the %s profile: TLS 1.2 has no hybrid key exchange.", kx.Profile))
 	}
 	return out
 }
