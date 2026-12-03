@@ -32,7 +32,7 @@
 <td>{{.Finding.Message}}{{if .Finding.Blocker}}<br><span class="muted">{{.Finding.Blocker}}</span>{{end}}</td>
 <td>{{if .PRURL}}<a href="{{.PRURL}}">Pull request {{.PR}}</a> <span class="pill {{.PRState}}">{{.PRState}}</span><br>{{end}}
 {{if .RecordID}}<a href="/records/{{.RecordID}}">Record</a><br>{{end}}
-{{if eq (print .Finding.Status) "fixable"}}{{if ne .PRState "open"}}<form class="inline" method="post" action="/repos/{{$r.FullName}}/fix"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="endpoint" value="{{.Finding.Endpoint.ID}}"><button class="primary">Fix</button></form>{{end}}{{end}}</td>
+{{if or (eq (print .Finding.Status) "fixable") (and (eq (print .Finding.Status) "unverified") (eq .Issue 0))}}{{if ne .PRState "open"}}<form class="inline" method="post" action="/repos/{{$r.FullName}}/fix"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="endpoint" value="{{.Finding.Endpoint.ID}}"><button class="primary">{{if eq (print .Finding.Status) "fixable"}}Fix{{else}}Test{{end}}</button></form>{{end}}{{end}}</td>
 </tr>{{end}}
 </table></div>{{else}}<p class="card">No endpoints found yet.</p>{{end}}
 <h2>Recent jobs</h2>

@@ -20,7 +20,7 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}@m
 textarea{width:100%;min-height:340px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 input[type=password]{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%;max-width:340px}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.err{background:var(--badbg);color:var(--bad);padding:10px 12px;border-radius:8px;margin:10px 0;white-space:pre-wrap}.note{background:var(--okbg);color:var(--ok);padding:8px 12px;border-radius:8px;margin:10px 0}
-form.inline{display:inline}select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+form.inline{display:inline}table.tests code{overflow-wrap:normal;white-space:nowrap}select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
 </style></head><body>
 <header><a class="brand" href="/">Pledge</a>{{if .CSRF}}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Sign out</button></form>{{end}}</header><main>{{end}}
 {{define "foot"}}</main></body></html>{{end}}

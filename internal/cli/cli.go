@@ -383,7 +383,9 @@ func cmdFix(args []string, stdout, stderr io.Writer) int {
 	done := 0
 	for _, f := range res.Findings {
 		ep := f.Endpoint
-		if f.Status != finding.StatusFixable || ep.Layer == "policy" {
+		// Fixable findings, and endpoints a static scan could not judge, both
+		// go through the engine: its baseline handshake settles the second kind.
+		if (f.Status != finding.StatusFixable && f.Status != finding.StatusUnverified) || ep.Layer == "policy" {
 			continue
 		}
 		if *only != "" && *only != ep.ID && *only != ep.File {

@@ -15,7 +15,7 @@
 {{with .Rec.Signature}}<tr><th>Signature</th><td>{{.Alg}}, key <code>{{.KeyID}}</code> (<a href="/keys">public key</a>)</td></tr>{{end}}
 </table></div>
 <h2>Tests</h2>
-<div class="scroll"><table><tr><th>Test</th><th>What it checks</th><th>Before</th><th>After</th><th>Result</th></tr>
+<div class="scroll"><table class="tests"><tr><th>Test</th><th>What it checks</th><th>Before</th><th>After</th><th>Result</th></tr>
 {{range .Rec.Tests}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td><code>{{.Before}}</code></td><td><code>{{.After}}</code></td>
 <td>{{if .Skipped}}<span class="pill skipped">skipped</span>{{else if .Pass}}<span class="pill pass">pass</span>{{else}}<span class="pill fail">fail</span>{{end}}</td></tr>{{end}}
 </table></div>

@@ -151,6 +151,10 @@ func LibrarySupportsHybrid(lib, version string) (supports, ok bool) {
 		return atLeast(24, 0, 0), true
 	case "jdk", "java", "openjdk":
 		return atLeast(27, 0, 0), true
+	case "ring":
+		// The ring crate has no ML-KEM in any release; rustls built on it
+		// cannot negotiate a hybrid whatever its own version.
+		return false, true
 	case "boringssl", "aws-lc":
 		return true, true
 	case "libressl", "gnutls", "schannel":
