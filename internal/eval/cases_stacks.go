@@ -1,0 +1,72 @@
+package eval
+
+import (
+	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/fix"
+	"github.com/pledge-dev/pledge/internal/realrepo"
+)
+
+const cnsa2 = "version: 1\nkey_exchange:\n  profile: cnsa2\n"
+
+// Envoy cases pin the image already in the local cache.
+var envoyImage = map[string]string{"test_image": "envoyproxy/envoy:v1.37-latest"}
+
+func init() {
+	pin := func(p realrepo.Pin) *realrepo.Pin { return &p }
+	Register(
+		// HAProxy.
+		Case{ID: "haproxy-rustyip", Stack: "haproxy", Pin: pin(realrepo.RustyIPHAProxy), File: "haproxy/haproxy.cfg",
+			Want: fix.Fixed, WantCode: finding.PinnedClassical, WantDiff: []string{"X25519MLKEM768"},
+			Why: "A real haproxy.cfg with ssl-default-bind-curves pinned to classical groups."},
+		Case{ID: "haproxy-rustyip-ansible-template", Stack: "haproxy", Pin: pin(realrepo.RustyIPHAProxy),
+			File: "deploy/ansible/roles/app/templates/haproxy.cfg.j2", Want: fix.Fixed, WantDiff: []string{"X25519MLKEM768"},
+			Why: "The same setting inside a Jinja template, which cannot be started as it stands."},
+		Case{ID: "haproxy-shoestring-trap", Stack: "haproxy", Pin: pin(realrepo.ShoeStringHAProxy), File: "e2e/conf/haproxy/haproxy.cfg",
+			Want: fix.Fixed, WantCode: finding.FallbackTrap, WantDiff: []string{"X25519MLKEM768/"},
+			Why: "The hybrid is already listed, colon-separated: the silent fallback trap in a real repository."},
+
+		// Apache httpd.
+		Case{ID: "apache-wp-app-api", Stack: "apache", Pin: pin(realrepo.WPAppAPIApache), File: "ssl-params.conf",
+			Want: fix.Fixed, WantCode: finding.PinnedClassical, WantDiff: []string{"X25519MLKEM768"},
+			Why: "A snippet that no file includes by name; it governs the virtual hosts beside it."},
+		Case{ID: "apache-jblond-trap", Stack: "apache", Pin: pin(realrepo.JBlondApache), File: "config/ssl.conf",
+			Want: fix.Fixed, WantCode: finding.FallbackTrap, WantDiff: []string{"X25519MLKEM768/"},
+			Why: "The fallback trap on mod_ssl."},
+		Case{ID: "apache-h5bp-strict", Stack: "apache", Pin: pin(realrepo.H5BPApache), File: "h5bp/tls/policy_strict.conf",
+			Want: fix.Fixed, WantDiff: []string{"X25519MLKEM768"},
+			Why: "Set through the older ECDHParameters command."},
+
+		// Envoy.
+		Case{ID: "envoy-kong-demo", Stack: "envoy", Pin: pin(realrepo.KongGatewayDemoEnvoy), File: "Envoy/envoy.yaml", Attrs: envoyImage,
+			Want: fix.Fixed, WantCode: finding.PinnedClassical, WantDiff: []string{"X25519MLKEM768"},
+			Why: "ecdh_curves pinned to P-256 in a real bootstrap file."},
+		Case{ID: "envoy-kong-demo-cnsa2", Stack: "envoy", Pin: pin(realrepo.KongGatewayDemoEnvoy), File: "Envoy/envoy.yaml", Attrs: envoyImage,
+			Policy: cnsa2, Want: fix.Blocked,
+			Why: "Envoy 1.37 refuses to start with SecP384r1MLKEM1024: the honest outcome is a blocker."},
+
+		// Kubernetes ingress.
+		Case{ID: "k8s-ingress-nginx-old-controller", Stack: "k8s-ingress", Pin: pin(realrepo.NginxIngressControllerAction),
+			File: "nginx-ingress-controller.yaml", Want: fix.Blocked, WantCode: finding.LibTooOld,
+			Why: "Controller 0.47 links OpenSSL 1.1.1; a ConfigMap edit cannot help."},
+		Case{ID: "k8s-ingress-nginx-helm-values", Stack: "k8s-ingress", Pin: pin(realrepo.GitopsExamplesIngress),
+			File: "apps/ingress/ingress-nginx/app/helmvalues.yaml", Want: fix.Fixed, WantDiff: []string{"X25519MLKEM768"},
+			Why: "ssl-ecdh-curve under controller.config in Helm values."},
+
+		// AWS load balancers: nothing can run in a container.
+		Case{ID: "aws-alb-terraform-no-staging", Stack: "aws-lb", Pin: pin(realrepo.TFEnterpriseHVD), File: "load_balancer.tf", Line: 186,
+			Want: fix.Unverified,
+			Why:  "A managed listener with no staging endpoint nominated: Pledge must not claim a fix."},
+		Case{ID: "aws-alb-cloudformation-no-staging", Stack: "aws-lb", Pin: pin(realrepo.XianbridalCFN), File: "cloud-formation/load-balancer.json",
+			Want: fix.Unverified,
+			Why:  "The same, in a CloudFormation JSON template."},
+
+		// Authentication (version 3).
+		Case{ID: "pki-certmanager-ca-p256", Stack: "pki", Pin: pin(realrepo.MinioOperator),
+			File: "examples/kustomization/tenant-certmanager/tenant-certmanager-ca-certificate.yaml",
+			Want: fix.Fixed, WantCode: finding.CAKeyClassical, WantDiff: []string{"384"},
+			Why: "A cert-manager CA on P-256 moves to the P-384 stopgap."},
+		Case{ID: "jwt-es256-report-only", Stack: "jwt", Pin: pin(realrepo.AppleAuthNode), File: "src/token.js",
+			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
+			Why: "Token signing has no safe automatic change: the outcome is a blocker report and no diff."},
+	)
+}
