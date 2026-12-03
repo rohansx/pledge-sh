@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/pledge-dev/pledge/internal/cli"
+	_ "github.com/pledge-dev/pledge/internal/serve" // pledge serve
 )
 
 func main() { os.Exit(cli.Pledge(os.Args[1:], os.Stdout, os.Stderr)) }
