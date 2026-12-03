@@ -213,10 +213,20 @@ func Classify(ep Endpoint, kx policy.KX) Finding {
 		f.Code = ProfileMismatch
 		f.Message = fmt.Sprintf("The hybrid is listed, but the group list (%s) does not match the %s profile.", strings.Join(ep.Groups, ", "), kx.Profile)
 		f.Fix = "Set the group list the profile calls for."
+	case !ep.GroupsSet && !known:
+		// Nothing in the repository says which library version runs, and the
+		// library's defaults decide. Calling this ready would be a guess.
+		f.Code = Ready
+		f.Status = StatusUnverified
+		f.Message = "No group list is set, so the TLS library's defaults apply, and the library version is not known from the repository. A library with ML-KEM negotiates the hybrid by default; an older one cannot. A handshake test settles it."
+		f.Fix = "Run the fix job: it builds the service and tests the handshake."
 	default:
 		f.Code = Ready
 		f.Status = StatusReady
-		f.Message = "Expected to negotiate the hybrid; confirmed by handshake test."
+		f.Message = "The configuration calls for the hybrid. A static scan cannot confirm it; the handshake test does."
+		if !ep.GroupsSet {
+			f.Message = "No group list is set and " + lib + " negotiates the hybrid by default. A static scan cannot confirm it; the handshake test does."
+		}
 	}
 	return f
 }

@@ -1,0 +1,116 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: pledge
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  serviceName: {{ .Release.Name }}
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pledge
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pledge
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: pledge
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PLEDGE_BASE_URL
+              value: {{ .Values.baseURL | quote }}
+            - name: PLEDGE_WORKERS
+              value: {{ .Values.workers | quote }}
+            - name: PLEDGE_DEFAULT_PLAN
+              value: {{ .Values.defaultPlan | quote }}
+            - name: PLEDGE_GITHUB_APP_ID
+              value: {{ .Values.github.appID | quote }}
+            - name: PLEDGE_GITHUB_API_URL
+              value: {{ .Values.github.apiURL | quote }}
+            - name: PLEDGE_GITHUB_URL
+              value: {{ .Values.github.url | quote }}
+            - name: PLEDGE_GITHUB_PRIVATE_KEY_FILE
+              value: /etc/pledge/github-app-key
+            - name: PLEDGE_GITHUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: webhook-secret }
+            - name: PLEDGE_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: admin-token }
+            - name: PLEDGE_DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: database-url }
+            - name: PLEDGE_SIGNING_KEY
+              value: /var/lib/pledge/signing.key
+            - name: PLEDGE_SIGNING_KEY_ID
+              value: {{ .Values.signingKey.keyID | quote }}
+            - name: PLEDGE_MODEL_BACKEND
+              value: {{ .Values.model.backend | quote }}
+            - name: PLEDGE_MODEL_STRONG
+              value: {{ .Values.model.strong | quote }}
+            - name: PLEDGE_MODEL_SMALL
+              value: {{ .Values.model.small | quote }}
+            - name: PLEDGE_VLLM_URL
+              {{- if .Values.vllm.enabled }}
+              value: "http://{{ .Release.Name }}-vllm:8000/v1"
+              {{- else }}
+              value: {{ .Values.model.url | quote }}
+              {{- end }}
+            - name: DOCKER_HOST
+              value: tcp://127.0.0.1:2375
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 10001
+          resources: {{ .Values.resources | toJson }}
+          volumeMounts:
+            - { name: state, mountPath: /var/lib/pledge }
+            - { name: github-key, mountPath: /etc/pledge, readOnly: true }
+            - { name: work, mountPath: /tmp }
+        - name: sandbox
+          image: {{ .Values.sandbox.image | quote }}
+          args: ["--host=tcp://127.0.0.1:2375", "--tls=false"]
+          env:
+            - { name: DOCKER_TLS_CERTDIR, value: "" }
+          securityContext:
+            privileged: true
+          resources: {{ .Values.sandbox.resources | toJson }}
+          volumeMounts:
+            - { name: sandbox, mountPath: /var/lib/docker }
+            - { name: work, mountPath: /tmp }
+      volumes:
+        - name: github-key
+          secret:
+            secretName: {{ .Values.existingSecret }}
+            items:
+              - { key: github-app-key, path: github-app-key }
+        - name: work
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata: { name: state }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.signingKey.storageClassName }}
+        storageClassName: {{ .Values.signingKey.storageClassName | quote }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.signingKey.storage | quote }} } }
+    - metadata: { name: sandbox }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: {{ .Values.sandbox.storage | quote }} } }

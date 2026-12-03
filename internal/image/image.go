@@ -210,6 +210,12 @@ func splitRef(ref string) (name, tag string) {
 	return ref, "latest"
 }
 
+// floatingMinor reports whether a tag is a bare "major.minor": a tag the
+// publisher keeps rebuilding, unlike a patch-pinned one.
+func floatingMinor(tag string) bool { return floatingRE.MatchString(tag) }
+
+var floatingRE = regexp.MustCompile(`^\d+\.\d+$`)
+
 var verRE = regexp.MustCompile(`^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?`)
 
 func ver(tag string) (major, minor int, ok bool) {
@@ -300,23 +306,38 @@ func Lookup(ref string) (Facts, bool) {
 		f := Facts{Stack: "haproxy", Library: "OpenSSL"}
 		if hasVer {
 			f.StackVersion = strings.SplitN(tag, "-", 2)[0]
+			osName, debian := debianOpenSSL(tag)
 			switch {
 			case alpine:
 				f.LibraryVersion = "3.3.2"
 				if major > 3 || (major == 3 && minor >= 2) {
 					f.LibraryVersion = "3.5.0"
 				}
-			case major > 3 || (major == 3 && minor >= 2):
-				f.LibraryVersion = "3.5.1"
-			default:
-				f.LibraryVersion = "3.0.15"
+			case debian != "":
+				// The tag names its Debian release.
+				f.LibraryVersion, f.OS = debian, osName
+			case name == "haproxy" && floatingMinor(tag) && major >= 3:
+				// Checked by running them (haproxy -vv): the floating haproxy:3.0
+				// and haproxy:3.2 tags are rebuilt on Debian 13 and link OpenSSL 3.5.
+				f.LibraryVersion, f.OS = "3.5.1", "Debian 13"
 			}
+			// Anything else (a patch-pinned tag, an older branch) depends on
+			// when the image was built; the sandbox reads it from the container.
 		}
 		return f, true
 	case "httpd":
 		f := Facts{Stack: "apache", Library: "OpenSSL"}
 		if hasVer {
 			f.StackVersion = strings.SplitN(tag, "-", 2)[0]
+			osName, debian := debianOpenSSL(tag)
+			switch {
+			case alpine:
+			case debian != "":
+				f.LibraryVersion, f.OS = debian, osName
+			case floatingMinor(tag) && major == 2 && minor == 4:
+				// Checked by running it: httpd:2.4 is built on Debian 13 and links OpenSSL 3.5.
+				f.LibraryVersion, f.OS = "3.5.1", "Debian 13"
+			}
 		}
 		return f, true
 	case "golang":
@@ -394,11 +415,35 @@ func Upgrade(ref string) (string, bool) {
 			return prefix + ":1.29" + suffix, true
 		}
 	case "haproxy":
-		if hasVer && (major < 3 || (major == 3 && minor < 2)) {
-			for _, old := range []string{"-bookworm", "-bullseye"} {
-				suffix = strings.Replace(suffix, old, "", 1)
+		if !hasVer {
+			break
+		}
+		if strings.Contains(tag, "alpine") {
+			if major < 3 || (major == 3 && minor < 2) {
+				return prefix + ":3.2" + suffix, true
 			}
+			break
+		}
+		for _, old := range []string{"-bookworm", "-bullseye"} {
+			suffix = strings.Replace(suffix, old, "", 1)
+		}
+		if major < 3 {
+			// Branches before 3.0 are not known to be rebuilt on Debian 13.
 			return prefix + ":3.2" + suffix, true
+		}
+		// Same branch, floating tag: rebuilt on Debian 13 with OpenSSL 3.5.
+		if next := fmt.Sprintf("%d.%d%s", major, minor, suffix); next != tag {
+			return prefix + ":" + next, true
+		}
+	case "httpd":
+		if !hasVer || major != 2 || minor != 4 || strings.Contains(tag, "alpine") {
+			break
+		}
+		for _, old := range []string{"-bookworm", "-bullseye"} {
+			suffix = strings.Replace(suffix, old, "", 1)
+		}
+		if next := "2.4" + suffix; next != tag {
+			return prefix + ":" + next, true
 		}
 	case "golang":
 		if hasVer && major == 1 && minor < 24 {
@@ -415,6 +460,18 @@ func Upgrade(ref string) (string, bool) {
 			}
 			suffix = regexp.MustCompile(`alpine3\.\d+`).ReplaceAllString(suffix, "alpine")
 			return prefix + ":24" + suffix, true
+		}
+	case "python":
+		// Python 3.15 is the first with SSLContext.set_groups. Only the tag
+		// verified to ship it with OpenSSL 3.5 (3.15-slim, Debian 13) is offered.
+		if hasVer && major == 3 && minor < 15 && strings.HasPrefix(suffix, "-slim") && !strings.Contains(suffix, "alpine") {
+			return prefix + ":3.15-slim", true
+		}
+	case "eclipse-temurin":
+		// eclipse-temurin:27 was verified to negotiate X25519MLKEM768; its
+		// -jre and distribution-specific tags were not, so they are not offered.
+		if hasVer && major < 27 && (suffix == "" || suffix == "-jdk") {
+			return prefix + ":27", true
 		}
 	}
 	return "", false

@@ -1,0 +1,71 @@
+image:
+  repository: pledge
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+replicas: 1
+workers: 2
+
+# Public URL of the web interface.
+baseURL: https://pledge.example.com
+
+github:
+  appID: ""
+  apiURL: https://api.github.com
+  url: https://github.com
+
+# Name of an existing Secret with these keys:
+#   github-app-key      the App's PEM private key
+#   webhook-secret      the App's webhook secret
+#   admin-token         operator sign-in token, 16 characters or more
+#   database-url        postgres://user:password@host:5432/pledge
+existingSecret: pledge
+
+defaultPlan: enterprise
+
+# Records are signed with a key kept on this volume. Back it up: records
+# signed with a lost key can still be verified with its public half, but no
+# new record can be signed under the same key identifier.
+signingKey:
+  keyID: pledge-1
+  storage: 1Gi
+  storageClassName: ""
+
+# The sandbox is a private Docker daemon in the same pod. It builds and runs
+# the services under test and needs a privileged container.
+sandbox:
+  image: docker:27-dind
+  storage: 50Gi
+  resources: {}
+
+# Model back end: "" (recipes only), "vllm" or "anthropic".
+model:
+  backend: ""
+  strong: ""
+  small: ""
+  # For vllm: where the OpenAI-compatible server listens. With vllm.enabled
+  # this is set for you.
+  url: ""
+
+# An inference server for an open-weights model, on a GPU node.
+vllm:
+  enabled: false
+  image: vllm/vllm-openai:latest
+  model: Qwen/Qwen2.5-Coder-32B-Instruct
+  maxModelLen: 32768
+  gpus: 1
+  cacheStorage: 100Gi
+  nodeSelector: {}
+  tolerations: []
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  host: pledge.example.com
+  tlsSecretName: ""
+
+resources: {}

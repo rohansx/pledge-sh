@@ -1,0 +1,190 @@
+package k8s
+
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/policy"
+	"github.com/pledge-dev/pledge/internal/repo"
+	"github.com/pledge-dev/pledge/internal/stack"
+	"github.com/pledge-dev/pledge/internal/stacks/envoy"
+)
+
+// RecipeVersion changes whenever the edit logic changes.
+const RecipeVersion = "k8s-ingress-kx@1.0.0"
+
+// Recipe implements stack.Fixer.
+func (Stack) Recipe() string { return RecipeVersion }
+
+// RenderGroups implements stack.GroupSyntax: ingress-nginx passes
+// ssl-ecdh-curve to nginx unchanged, so the notation is OpenSSL's.
+func (Stack) RenderGroups(kx policy.KX) string { return stack.OpenSSLGroups(kx) }
+
+// ParseGroups implements stack.GroupSyntax.
+func (Stack) ParseGroups(raw string) ([]string, [][]string) { return stack.ParseOpenSSLGroups(raw) }
+
+// edit applies one structured change: re-read, re-parse, change, re-parse
+// the result, write. It reports whether anything changed.
+func edit(r *repo.Repo, id string, fn func(s *site) ([]byte, error)) (bool, error) {
+	s, err := findSite(r, id)
+	if err != nil {
+		return false, err
+	}
+	out, err := fn(s)
+	if err != nil {
+		return false, fmt.Errorf("k8s-ingress: %s: %w", s.rel, err)
+	}
+	if out == nil || string(out) == string(s.doc.data) {
+		return false, nil
+	}
+	if _, err := parseYAML(out); err != nil {
+		return false, fmt.Errorf("k8s-ingress: edit to %s produced invalid YAML: %w", s.rel, err)
+	}
+	return true, r.Write(s.rel, out)
+}
+
+// setKey sets a scalar in the settings mapping, adding the key when absent.
+func setKey(s *site, node *yaml.Node, key, value string) ([]byte, error) {
+	if node != nil {
+		if node.Value == value {
+			return nil, nil
+		}
+		return s.doc.setScalar(node, value)
+	}
+	return s.doc.addKey(s.cfg, key, yq(value, '"'))
+}
+
+// Fix implements stack.Fixer.
+//
+// ingress-nginx. Precondition: the controller's OpenSSL has ML-KEM; a
+// release known to ship an older one is a blocker, because the project is
+// retired and Pledge knows no tag to move to. The edit: ssl-ecdh-curve
+// becomes the profile's groups with one tier per hybrid, and ssl-protocols
+// gains TLSv1.3.
+//
+// Envoy Gateway. The edit: ecdhCurves becomes the profile's groups in
+// preference order and maxVersion is raised to 1.3.
+func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixContext) (*stack.Change, error) {
+	s, err := findSite(r, ep.ID)
+	if err != nil {
+		return nil, err
+	}
+	ch := &stack.Change{}
+	where := "`" + s.rel + "`"
+
+	if s.kind == KindClientTLS || s.kind == KindBackendTLS {
+		want := envoy.Curves(kx)
+		if strings.Contains(fc.LastLog, "Failed to initialize ECDH curves") {
+			return nil, &stack.Blocked{Reason: fmt.Sprintf("Envoy refuses to start with ecdh_curves %s: it does not recognise every group the %s profile requires.", strings.Join(want, ", "), kx.Profile)}
+		}
+		old := s.ep.GroupsRaw
+		did, err := edit(r, ep.ID, func(s *site) ([]byte, error) {
+			if s.curves == nil {
+				return s.doc.addKey(s.cfg, "ecdhCurves", yl(want...))
+			}
+			var cur []string
+			for _, c := range s.curves.Content {
+				cur = append(cur, scalarText(c))
+			}
+			if strings.Join(cur, ",") == strings.Join(want, ",") {
+				return nil, nil
+			}
+			return s.doc.setList(s.curves, want)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if did {
+			ch.Steps = append(ch.Steps, fmt.Sprintf("Set `ecdhCurves` of %s to `%s` in %s (was %s).", s.ep.Name, strings.Join(want, ", "), where, old))
+		}
+		did, err = edit(r, ep.ID, func(s *site) ([]byte, error) {
+			if s.maxV == nil || s.ep.TLS13 {
+				return nil, nil
+			}
+			return s.doc.setScalar(s.maxV, "1.3")
+		})
+		if err != nil {
+			return nil, err
+		}
+		if did {
+			ch.Steps = append(ch.Steps, fmt.Sprintf("Set `maxVersion: \"1.3\"` in %s (was %s).", where, scalarText(s.maxV)))
+		}
+		if kx.TLS12 == "disable" {
+			did, err = edit(r, ep.ID, func(s *site) ([]byte, error) { return setKey(s, s.minV, "minVersion", "1.3") })
+			if err != nil {
+				return nil, err
+			}
+			if did {
+				ch.Steps = append(ch.Steps, fmt.Sprintf("Set `minVersion: \"1.3\"` in %s, because the policy disables TLS 1.2.", where))
+			}
+		}
+		if len(ch.Steps) == 0 {
+			return nil, &stack.NoChange{Reason: "the working copy already matches the recipe's output"}
+		}
+		ch.Files = []string{s.rel}
+		ch.Summary = fmt.Sprintf("Sets Envoy Gateway key exchange to %s under the %s profile.", strings.Join(want, ", "), kx.Profile)
+		ch.Notes = append(ch.Notes, "Envoy Gateway was not started. The change relies on Envoy Gateway copying ecdhCurves into Envoy's tls_params unchanged and on the Envoy build it deploys recognising these group names.")
+		if s.kind == KindBackendTLS {
+			ch.Notes = append(ch.Notes, "This is a client-side (backend) setting. The handshake harness tests servers, so this change was not verified by a handshake.")
+		}
+		ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+		return ch, nil
+	}
+
+	// ingress-nginx.
+	if lib := s.ep.LibraryVersion; lib != "" {
+		if ok, known := finding.LibrarySupportsHybrid("OpenSSL", lib); known && !ok {
+			return nil, &stack.Blocked{
+				Reason: fmt.Sprintf("The ingress-nginx controller %s (%s) is built with OpenSSL %s, which has no ML-KEM, so no ConfigMap value can enable the hybrid. Community ingress-nginx is retired upstream, and Pledge knows no controller tag that ships OpenSSL 3.5 to move to.",
+					s.ep.StackVersion, s.ep.Attrs["controller_image"], lib),
+				Tried: []string{"looked for a controller release known to ship OpenSSL 3.5 or newer"},
+			}
+		}
+	}
+	if s.kind == KindImage {
+		return nil, &stack.Blocked{Reason: "Only the controller image was found, with no ConfigMap or Helm values in this repository to set ssl-ecdh-curve in. " + Retired}
+	}
+	if s.ep.Templated {
+		return nil, &stack.Unresolved{File: s.rel, Line: s.ep.Line, Expr: s.ep.GroupsRaw, Reason: "ssl-ecdh-curve comes from a template expression"}
+	}
+	groups := stack.OpenSSLGroups(kx)
+	old := s.ep.GroupsRaw
+	did, err := edit(r, ep.ID, func(s *site) ([]byte, error) { return setKey(s, s.curve, "ssl-ecdh-curve", groups) })
+	if err != nil {
+		return nil, err
+	}
+	if did {
+		ch.Steps = append(ch.Steps, fmt.Sprintf("Set `ssl-ecdh-curve` to `%s` in %s (was %s).", groups, where, old))
+	}
+	did, err = edit(r, ep.ID, func(s *site) ([]byte, error) {
+		switch {
+		case kx.TLS12 == "disable":
+			return setKey(s, s.proto, "ssl-protocols", "TLSv1.3")
+		case s.proto != nil && !s.ep.TLS13:
+			return s.doc.setScalar(s.proto, strings.TrimSpace(s.proto.Value+" TLSv1.3"))
+		}
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if did {
+		ch.Steps = append(ch.Steps, fmt.Sprintf("Enabled TLS 1.3 in `ssl-protocols` in %s.", where))
+	}
+	if len(ch.Steps) == 0 {
+		return nil, &stack.NoChange{Reason: "the working copy already matches the recipe's output"}
+	}
+	ch.Files = []string{s.rel}
+	ch.Summary = fmt.Sprintf("Sets ingress-nginx key exchange to %s under the %s profile.", groups, kx.Profile)
+	ch.Notes = append(ch.Notes,
+		"The ingress-nginx controller was not started. The values were tested as nginx directives on a stock nginx built with OpenSSL 3.5. The controller accepts this group list only if its own nginx is built with OpenSSL 3.5 or newer; an older build rejects the configuration and keeps serving the previous one. Check `nginx -V` in the controller pod before merging.",
+		Retired)
+	if kx.LogGroup {
+		ch.Notes = append(ch.Notes, "No logging was added. To measure which clients still connect classically, add `$ssl_curve` to `log-format-upstream`.")
+	}
+	ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+	return ch, nil
+}

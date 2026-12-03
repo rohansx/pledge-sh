@@ -1,0 +1,68 @@
+# Single-host self-hosted deployment. Copy .env.example to .env and fill it in.
+#
+#   docker compose --env-file .env up -d
+#
+# The sandbox service is a private Docker daemon used only to build and run
+# the services under test. It needs privileged mode; nothing else does.
+services:
+  pledge:
+    build: ../..
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    environment:
+      PLEDGE_BASE_URL: ${PLEDGE_BASE_URL}
+      PLEDGE_DATABASE_URL: postgres://pledge:${POSTGRES_PASSWORD}@db:5432/pledge?sslmode=disable
+      PLEDGE_GITHUB_APP_ID: ${PLEDGE_GITHUB_APP_ID}
+      PLEDGE_GITHUB_PRIVATE_KEY_FILE: /run/secrets/github_app_key
+      PLEDGE_GITHUB_WEBHOOK_SECRET: ${PLEDGE_GITHUB_WEBHOOK_SECRET}
+      PLEDGE_GITHUB_API_URL: ${PLEDGE_GITHUB_API_URL:-https://api.github.com}
+      PLEDGE_GITHUB_URL: ${PLEDGE_GITHUB_URL:-https://github.com}
+      PLEDGE_ADMIN_TOKEN: ${PLEDGE_ADMIN_TOKEN}
+      PLEDGE_DEFAULT_PLAN: enterprise
+      PLEDGE_MODEL_BACKEND: ${PLEDGE_MODEL_BACKEND:-}
+      PLEDGE_VLLM_URL: ${PLEDGE_VLLM_URL:-http://vllm:8000/v1}
+      PLEDGE_MODEL_STRONG: ${PLEDGE_MODEL_STRONG:-}
+      PLEDGE_MODEL_SMALL: ${PLEDGE_MODEL_SMALL:-}
+      DOCKER_HOST: tcp://sandbox:2375
+    secrets: [github_app_key]
+    volumes: ["pledge-state:/var/lib/pledge", "work:/tmp"]
+    depends_on: [db, sandbox]
+
+  sandbox:
+    image: docker:27-dind
+    restart: unless-stopped
+    privileged: true
+    environment: { DOCKER_TLS_CERTDIR: "" }
+    command: ["--host=tcp://0.0.0.0:2375", "--tls=false"]
+    # The workers mount job directories into test containers, so both
+    # services must see them at the same path.
+    volumes: ["sandbox-data:/var/lib/docker", "work:/tmp"]
+    networks: [default]
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pledge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: pledge
+    volumes: ["db-data:/var/lib/postgresql/data"]
+
+  # Optional: an open-weights model served with vLLM on a local GPU.
+  # Start it with: docker compose --profile gpu up -d
+  vllm:
+    profiles: [gpu]
+    image: vllm/vllm-openai:latest
+    restart: unless-stopped
+    command: ["--model", "${PLEDGE_MODEL_STRONG}", "--max-model-len", "32768"]
+    volumes: ["model-cache:/root/.cache/huggingface"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+
+secrets:
+  github_app_key:
+    file: ${PLEDGE_GITHUB_PRIVATE_KEY_PATH}
+
+volumes: { pledge-state: {}, sandbox-data: {}, db-data: {}, model-cache: {}, work: {} }

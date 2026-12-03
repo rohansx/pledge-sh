@@ -1,0 +1,464 @@
+// Package jwt finds where token signing algorithms are chosen: in code that
+// signs or verifies JSON Web Tokens, in identity provider configuration,
+// and in published key sets. It changes nothing. Its output is an inventory
+// and a blocker report (see internal/authreport).
+package jwt
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/pledge-dev/pledge/internal/authreport"
+	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/policy"
+	"github.com/pledge-dev/pledge/internal/repo"
+	"github.com/pledge-dev/pledge/internal/stack"
+)
+
+// Stack is the token signing stack.
+type Stack struct{}
+
+func init() {
+	stack.Register(Stack{})
+	authreport.Register()
+}
+
+// Name implements stack.Stack.
+func (Stack) Name() string { return "jwt" }
+
+// algs are the JWS algorithm names the scanners accept as a value. A string
+// that is not one of these is never treated as an algorithm.
+var algs = map[string]bool{
+	"HS256": true, "HS384": true, "HS512": true,
+	"RS256": true, "RS384": true, "RS512": true, "PS256": true, "PS384": true, "PS512": true,
+	"ES256": true, "ES384": true, "ES512": true, "ES256K": true, "EdDSA": true, "Ed25519": true,
+	"ML-DSA-44": true, "ML-DSA-65": true, "ML-DSA-87": true,
+}
+
+type hit struct {
+	file, language, library, role, alg string
+	line                               int
+	key                                string // known key type, from key material
+	note                               string
+}
+
+// testPathRE matches test code and fixtures. Tokens signed there are not
+// what a service issues.
+var testPathRE = regexp.MustCompile(`(?i)(^|/)(tests?|__tests__|__mocks__|spec|specs|testdata|fixtures|mocks?|e2e)/|_test\.go$|(^|/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$|Tests?\.(java|kt)$`)
+
+func isAlgName(name string) bool { return strings.Contains(strings.ToLower(name), "alg") }
+
+// stringList reads `[ "a", "b" ]` (or parentheses) starting at toks[i].
+func stringList(toks []token, i int) []token {
+	if i >= len(toks) || toks[i].kind != tPunct || (toks[i].text != "[" && toks[i].text != "(" && toks[i].text != "{") {
+		return nil
+	}
+	var out []token
+	for i++; i < len(toks); i++ {
+		t := toks[i]
+		switch {
+		case t.kind == tString:
+			out = append(out, t)
+		case t.kind == tPunct && t.text == ",":
+		default:
+			return out
+		}
+	}
+	return out
+}
+
+func is(t token, kind tokKind, text string) bool { return t.kind == kind && t.text == text }
+
+// code joins the non-string tokens, for import checks that must not match
+// text inside strings or comments.
+func code(toks []token) string {
+	var sb strings.Builder
+	for _, t := range toks {
+		if t.kind != tString {
+			sb.WriteString(t.text)
+		}
+	}
+	return sb.String()
+}
+
+func hasString(toks []token, sub string) bool {
+	for _, t := range toks {
+		if t.kind == tString && strings.Contains(t.text, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// settings finds `name <sep> "ALG"` and `names <sep> ["ALG", ...]` pairs,
+// and algorithm-named constants. It is the shared shape of the Node and
+// Python scanners.
+func settings(toks []token, sep string, single, plural []string, assign string) (out []hit) {
+	in := func(list []string, s string) bool {
+		for _, x := range list {
+			if x == s {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i+2 < len(toks); i++ {
+		t := toks[i]
+		if t.kind != tIdent && t.kind != tString {
+			continue
+		}
+		prevDot := i > 0 && is(toks[i-1], tPunct, ".")
+		next, val := toks[i+1], toks[i+2]
+		switch {
+		case in(single, t.text) && is(next, tPunct, sep) && val.kind == tString && algs[val.text]:
+			out = append(out, hit{role: "sign", alg: val.text, line: val.line})
+		case in(plural, t.text) && is(next, tPunct, sep):
+			for _, s := range stringList(toks, i+2) {
+				if algs[s.text] {
+					out = append(out, hit{role: "verify", alg: s.text, line: s.line})
+				}
+			}
+		case t.kind == tIdent && !prevDot && isAlgName(t.text) && !in(single, t.text) && !in(plural, t.text) &&
+			is(next, tPunct, assign) && val.kind == tString && algs[val.text] &&
+			(i+3 >= len(toks) || !is(toks[i+3], tPunct, "=")):
+			out = append(out, hit{role: "constant", alg: val.text, line: val.line, note: "constant " + t.text})
+		}
+	}
+	return out
+}
+
+func scanNode(data []byte) []hit {
+	toks := lex(data, styleJS)
+	lib := ""
+	for _, l := range []string{"jsonwebtoken", "jose", "fast-jwt", "express-jwt", "passport-jwt", "@nestjs/jwt", "koa-jwt"} {
+		for _, t := range toks {
+			if t.kind == tString && t.text == l && lib == "" {
+				lib = l
+			}
+		}
+	}
+	if lib == "" {
+		return nil
+	}
+	single := []string{"algorithm"}
+	if lib == "jose" {
+		single = append(single, "alg")
+	}
+	hits := settings(toks, ":", single, []string{"algorithms"}, "=")
+	for i := range hits {
+		hits[i].language, hits[i].library = "node", lib
+	}
+	return hits
+}
+
+func scanPython(data []byte) []hit {
+	toks := lex(data, stylePy)
+	lib := ""
+	for i := 0; i+1 < len(toks) && lib == ""; i++ {
+		if toks[i].kind != tIdent || (toks[i].text != "import" && toks[i].text != "from") || toks[i+1].kind != tIdent {
+			continue
+		}
+		switch toks[i+1].text {
+		case "jwt":
+			lib = "PyJWT"
+		case "jose":
+			lib = "python-jose"
+		case "joserfc":
+			lib = "joserfc"
+		case "authlib":
+			lib = "Authlib"
+		}
+	}
+	if lib == "" {
+		return nil
+	}
+	hits := settings(toks, "=", []string{"algorithm"}, []string{"algorithms"}, "=")
+	for i := range hits {
+		hits[i].language, hits[i].library = "python", lib
+	}
+	return hits
+}
+
+func scanGo(data []byte) []hit {
+	toks := lex(data, styleGo)
+	lib := ""
+	for _, l := range []struct{ path, name string }{{"golang-jwt/jwt", "golang-jwt"}, {"dgrijalva/jwt-go", "dgrijalva/jwt-go"},
+		{"go-jose", "go-jose"}, {"square/go-jose", "go-jose"}, {"lestrrat-go/jwx", "lestrrat-go/jwx"}} {
+		if lib == "" && hasString(toks, l.path) {
+			lib = l.name
+		}
+	}
+	if lib == "" {
+		return nil
+	}
+	var out []hit
+	for i := 1; i < len(toks); i++ {
+		t := toks[i]
+		if t.kind != tIdent || !is(toks[i-1], tPunct, ".") {
+			continue
+		}
+		alg := ""
+		switch {
+		case strings.HasPrefix(t.text, "SigningMethod"):
+			alg = strings.TrimPrefix(t.text, "SigningMethod")
+		case i >= 2 && toks[i-2].kind == tIdent && (toks[i-2].text == "jose" || toks[i-2].text == "jwa"):
+			alg = t.text
+		}
+		// SigningMethodRSA, SigningMethodECDSA and the like are types, not
+		// algorithms: they say nothing about which one is used.
+		if algs[alg] {
+			out = append(out, hit{language: "go", library: lib, role: "sign", alg: alg, line: t.line})
+		}
+	}
+	return out
+}
+
+func scanJava(data []byte) []hit {
+	toks := lex(data, styleJava)
+	src := code(toks)
+	lib := ""
+	switch {
+	case strings.Contains(src, "io.jsonwebtoken"):
+		lib = "jjwt"
+	case strings.Contains(src, "com.nimbusds"):
+		lib = "nimbus-jose-jwt"
+	case strings.Contains(src, "org.springframework.security"):
+		lib = "spring-security"
+	case strings.Contains(src, "com.auth0.jwt"):
+		lib = "java-jwt"
+	default:
+		return nil
+	}
+	var out []hit
+	for i := 2; i < len(toks); i++ {
+		t := toks[i]
+		if t.kind != tIdent || !is(toks[i-1], tPunct, ".") || toks[i-2].kind != tIdent {
+			continue
+		}
+		alg := ""
+		switch toks[i-2].text {
+		case "SignatureAlgorithm", "JWSAlgorithm", "SIG":
+			alg = t.text
+		case "Algorithm": // com.auth0.jwt: Algorithm.RSA256(...), Algorithm.ECDSA256(...)
+			alg = map[string]string{"RSA256": "RS256", "RSA384": "RS384", "RSA512": "RS512", "ECDSA256": "ES256", "ECDSA384": "ES384",
+				"ECDSA512": "ES512", "HMAC256": "HS256", "HMAC384": "HS384", "HMAC512": "HS512"}[t.text]
+		}
+		if algs[alg] {
+			out = append(out, hit{language: "java", library: lib, role: "sign", alg: alg, line: t.line})
+		}
+	}
+	return out
+}
+
+var (
+	configKeyRE = regexp.MustCompile(`["']?\b(jws-algorithms?|id_token_signed_response_alg|userinfo_signed_response_alg|request_object_signing_alg|token_endpoint_auth_signing_alg|authorization_signed_response_alg|defaultSignatureAlgorithm|access\.token\.signed\.response\.alg|id\.token\.signed\.response\.alg)["']?\s*[:=]\s*["']?([A-Za-z0-9-]+)`)
+	yamlComment = regexp.MustCompile(`(^|\s)#.*$`)
+)
+
+// scanConfig reads identity provider and framework settings line by line.
+func scanConfig(rel string, data []byte) []hit {
+	ext := path.Ext(rel)
+	var out []hit
+	for i, line := range strings.Split(string(data), "\n") {
+		if ext != ".json" {
+			line = yamlComment.ReplaceAllString(line, "")
+		}
+		for _, m := range configKeyRE.FindAllStringSubmatch(line, -1) {
+			if !algs[m[2]] {
+				continue
+			}
+			lib := "oidc-config"
+			switch {
+			case strings.HasPrefix(m[1], "jws-algorithm"):
+				lib = "spring-security"
+			case strings.Contains(m[1], ".") || m[1] == "defaultSignatureAlgorithm":
+				lib = "keycloak"
+			}
+			out = append(out, hit{language: "config", library: lib, role: "config", alg: m[2], line: i + 1, note: m[1]})
+		}
+	}
+	return out
+}
+
+// scanJWKS inventories a published key set. Only public keys are recorded:
+// a key carrying private or symmetric fields is skipped whole.
+func scanJWKS(data []byte) []hit {
+	var doc struct {
+		Keys []map[string]any `json:"keys"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	var out []hit
+	str := func(k map[string]any, f string) string { s, _ := k[f].(string); return s }
+	for _, k := range doc.Keys {
+		if _, private := k["d"]; private {
+			continue
+		}
+		kty := str(k, "kty")
+		if kty == "oct" || kty == "" {
+			continue
+		}
+		if _, symmetric := k["k"]; symmetric {
+			continue
+		}
+		h := hit{language: "config", library: "jwks", role: "jwks", alg: str(k, "alg"), note: "kid " + str(k, "kid"), line: 1}
+		switch kty {
+		case "EC":
+			switch crv := str(k, "crv"); crv {
+			case "P-256", "P-384", "P-521":
+				h.key = crv
+				if h.alg == "" {
+					h.alg = map[string]string{"P-256": "ES256", "P-384": "ES384", "P-521": "ES512"}[crv]
+				}
+			default:
+				continue
+			}
+		case "RSA":
+			raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(str(k, "n"), "="))
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			for len(raw) > 1 && raw[0] == 0 {
+				raw = raw[1:]
+			}
+			h.key = fmt.Sprintf("RSA-%d", len(raw)*8)
+			if h.alg == "" {
+				h.alg = "RS256"
+				h.note += "; no alg stated, RS256 assumed for display"
+			}
+		case "OKP":
+			if str(k, "crv") != "Ed25519" {
+				continue
+			}
+			h.key, h.alg = "Ed25519", "EdDSA"
+		case "AKP":
+			if !algs[h.alg] {
+				continue
+			}
+			h.key = h.alg
+		default:
+			continue
+		}
+		if kid := str(k, "kid"); kid != "" {
+			if i := strings.Index(string(data), `"`+kid+`"`); i >= 0 {
+				h.line = repo.LineOf(data, i)
+			}
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+func scanFile(rel string, data []byte) []hit {
+	base := strings.ToLower(path.Base(rel))
+	switch ext := strings.ToLower(path.Ext(rel)); ext {
+	case ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx":
+		if strings.HasSuffix(base, ".min.js") || strings.HasSuffix(base, ".d.ts") {
+			return nil
+		}
+		return scanNode(data)
+	case ".py":
+		return scanPython(data)
+	case ".go":
+		return scanGo(data)
+	case ".java", ".kt":
+		return scanJava(data)
+	case ".json":
+		if strings.Contains(string(data), `"keys"`) && strings.Contains(string(data), `"kty"`) {
+			if h := scanJWKS(data); len(h) > 0 {
+				return h
+			}
+		}
+		return scanConfig(rel, data)
+	case ".yaml", ".yml", ".properties":
+		return scanConfig(rel, data)
+	}
+	return nil
+}
+
+// Inventory returns every token signing site: the ones in scope, and the
+// symmetric ones (HS256 and the like), which the advisory does not affect
+// and which are recorded without being flagged.
+func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
+	for _, rel := range r.Files() {
+		if testPathRE.MatchString(rel) {
+			continue
+		}
+		switch strings.ToLower(path.Ext(rel)) {
+		case ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".java", ".kt", ".json", ".yaml", ".yml", ".properties":
+		default:
+			continue
+		}
+		data, err := r.Read(rel)
+		if err != nil {
+			continue
+		}
+		hits := scanFile(rel, data)
+		sort.SliceStable(hits, func(i, j int) bool { return hits[i].line < hits[j].line })
+		// A constant and the call that reads it are one decision; so are
+		// two mentions of the same algorithm on one line.
+		seen := map[string]int{}
+		lineSeen := map[string]bool{}
+		for _, h := range hits {
+			lk := fmt.Sprintf("%d/%s/%s", h.line, h.role, h.alg)
+			if lineSeen[lk] {
+				continue
+			}
+			lineSeen[lk] = true
+			disc := h.role + "/" + h.alg + "/" + h.note
+			seen[disc]++
+			ep := finding.Endpoint{
+				ID:    finding.MakeID("jwt", rel, fmt.Sprintf("%s#%d", disc, seen[disc])),
+				Layer: authreport.Layer, Stack: "jwt", Direction: finding.Inbound, File: rel, Line: h.line,
+				Name: h.alg + " (" + h.library + ")",
+				Attrs: map[string]string{authreport.AttrKind: authreport.KindToken, authreport.AttrAlg: h.alg, authreport.AttrLibrary: h.library,
+					authreport.AttrLanguage: h.language, authreport.AttrRole: h.role},
+			}
+			if h.note != "" {
+				ep.Attrs["detail"] = h.note
+			}
+			switch {
+			case h.key != "":
+				ep.Attrs[authreport.AttrKey] = h.key
+			default:
+				if k, ok := authreport.TokenKey(h.alg); ok {
+					ep.Attrs[authreport.AttrKey] = k
+				} else if authreport.IsRSAAlg(h.alg) {
+					ep.Attrs[authreport.AttrKeyUnknown] = "the algorithm name does not say the RSA key size"
+				}
+			}
+			if authreport.IsSymmetricAlg(h.alg) {
+				outOfScope = append(outOfScope, ep)
+			} else {
+				inScope = append(inScope, ep)
+			}
+		}
+	}
+	return inScope, outOfScope
+}
+
+// Detect implements stack.Stack. Symmetric algorithms are not endpoints.
+func (Stack) Detect(r *repo.Repo) ([]finding.Endpoint, error) {
+	in, _ := Inventory(r)
+	return in, nil
+}
+
+// Rig implements stack.Rigger. Token signing is read from source; nothing
+// is run and no key is read, so there is never a rig. Sites that need a
+// change are blocked by the classifier before the engine asks.
+func (Stack) Rig(*repo.Repo, finding.Endpoint) ([]*stack.Rig, error) {
+	return nil, &stack.ErrNoRig{Reason: "Token signing is inventoried from source code and configuration. Nothing is run and no signing key is read, so this site is recorded, not verified, and no change is made."}
+}
+
+// BlockerReport builds the repository's token signing report. claims is an
+// optional claim set of the caller's own to measure.
+func BlockerReport(r *repo.Repo, repository string, pol *policy.Policy, claims map[string]any) (*authreport.Report, error) {
+	in, out := Inventory(r)
+	return authreport.Build(repository, in, out, pol, claims)
+}

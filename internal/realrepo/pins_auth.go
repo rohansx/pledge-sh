@@ -1,0 +1,28 @@
+package realrepo
+
+// Repositories pinned for the authentication layer (version 3): certificate
+// and CA key configuration, and token signing.
+var (
+	// cert-manager Certificates: two CAs on ECDSA P-256, an Issuer chain,
+	// and leaf Certificates that leave privateKey unset (RSA-2048).
+	MinioOperator = Pin{"minio/operator", "34dc3980190390f4ed2f4b4355dbcb936f667a10"}
+	// A Helm-templated Certificate whose key type comes from values.yaml,
+	// plus plain test manifests.
+	IstioCSR = Pin{"cert-manager/istio-csr", "6fa651cae12baff4dd6272d94205f5695052c7f3"}
+	// Terraform tls_private_key for a CA and a leaf, set through variables;
+	// committed example certificates next to a committed private key.
+	TerraformAWSVault = Pin{"hashicorp/terraform-aws-vault", "96afcb4ad7166182ef33398d54db5eaa9d1f79c3"}
+	// Vault PKI in Terraform: a root on the default key type, roles on RSA-4096.
+	LearnVaultPKI = Pin{"hashicorp-education/learn-vault-pki-engine", "d5552f03187ab35631f1050d5d0f89e30d8c2179"}
+	// cfssl CSR JSON with RSA-2048 keys, and the certificates made from them.
+	EtcdOperator = Pin{"coreos/etcd-operator", "13a1831f9744207b39733bbe91413ca2e389aa40"}
+	// step-ca ca.json with provisioner keys on P-256.
+	StepCertificates = Pin{"smallstep/certificates", "0626075584ac8cd560bcbe542fa46135ccc18b7e"}
+
+	// Token signing.
+	AppleAuthNode  = Pin{"ananay/apple-auth", "207e5253508cc06f9cce1239a38cd6fd9b2238ac"}                     // jsonwebtoken, ES256
+	APNS2Go        = Pin{"sideshow/apns2", "65966ee917060789a2a4ccf5d695c424d4b59e29"}                        // golang-jwt, ES256
+	GHInstallation = Pin{"bradleyfalzon/ghinstallation", "c8d44a371b850463d299cfd87e5c07d5e6d1c467"}          // golang-jwt, RS256
+	AppStorePython = Pin{"apple/app-store-server-library-python", "e5ffded5c978668fdc1a0bba1c747c7a8017fd80"} // PyJWT, ES256
+	PyAPNs2        = Pin{"Pr0Ger/PyAPNs2", "aac4bd3494670b8090774cb051798cfac5e0ed6a"}                        // PyJWT, ES256 through a constant
+)

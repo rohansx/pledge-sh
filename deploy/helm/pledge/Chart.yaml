@@ -1,0 +1,6 @@
+apiVersion: v2
+name: pledge
+description: Pledge self-hosted: orchestrator, sandbox workers and an optional inference server
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

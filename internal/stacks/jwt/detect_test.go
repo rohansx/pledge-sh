@@ -1,0 +1,303 @@
+package jwt
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/pledge-dev/pledge/internal/authreport"
+	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/fix"
+	"github.com/pledge-dev/pledge/internal/policy"
+	"github.com/pledge-dev/pledge/internal/realrepo"
+	"github.com/pledge-dev/pledge/internal/repo"
+	"github.com/pledge-dev/pledge/internal/sandbox"
+)
+
+func row(e finding.Endpoint) string {
+	f := finding.ClassifyAny(e, policy.Default(), policy.KX{})
+	a := e.Attrs
+	key := a[authreport.AttrKey]
+	if key == "" {
+		key = "?"
+	}
+	return fmt.Sprintf("%s:%d %s %s/%s %s %s | %s %s", e.File, e.Line, a[authreport.AttrAlg], a[authreport.AttrLanguage], a[authreport.AttrLibrary], a[authreport.AttrRole], key, f.Code, f.Status)
+}
+
+func rows(eps []finding.Endpoint) []string {
+	var out []string
+	ids := map[string]bool{}
+	for _, e := range eps {
+		if ids[e.ID] || e.Layer != "auth" || e.Stack != "jwt" {
+			panic("duplicate or malformed endpoint " + e.ID)
+		}
+		ids[e.ID] = true
+		out = append(out, row(e))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func same(t *testing.T, got, want []string) {
+	t.Helper()
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("sites differ.\n got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func detectPin(t *testing.T, p realrepo.Pin) (string, []finding.Endpoint) {
+	t.Helper()
+	dir := realrepo.Checkout(t, p)
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, eps
+}
+
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// ananay/apple-auth signs Apple client secrets with jsonwebtoken and ES256.
+func TestDetectNodeJsonwebtoken(t *testing.T) {
+	_, eps := detectPin(t, realrepo.AppleAuthNode)
+	same(t, rows(eps), []string{"src/token.js:57 ES256 node/jsonwebtoken sign P-256 | AUTH-JWT-CLASSICAL blocked"})
+}
+
+// sideshow/apns2 signs provider tokens with golang-jwt and ES256. The
+// vendored copy of the library, which names every algorithm, is not a site.
+func TestDetectGoES256(t *testing.T) {
+	_, eps := detectPin(t, realrepo.APNS2Go)
+	same(t, rows(eps), []string{"token/token.go:98 ES256 go/golang-jwt sign P-256 | AUTH-JWT-CLASSICAL blocked"})
+}
+
+// bradleyfalzon/ghinstallation signs GitHub App tokens with RS256. The key
+// size is not in the code, and the finding says so. The type
+// jwt.SigningMethodRSA in sign.go is not an algorithm choice.
+func TestDetectGoRS256(t *testing.T) {
+	_, eps := detectPin(t, realrepo.GHInstallation)
+	same(t, rows(eps), []string{"appsTransport.go:62 RS256 go/golang-jwt sign ? | AUTH-JWT-CLASSICAL blocked"})
+	f := finding.ClassifyAny(eps[0], policy.Default(), policy.KX{})
+	if !strings.Contains(f.Message, "key size is not visible") || !strings.Contains(f.Blocker, "golang-jwt cannot sign ML-DSA") {
+		t.Errorf("%s\n%s", f.Message, f.Blocker)
+	}
+}
+
+// Apple's App Store library signs and verifies with PyJWT and ES256.
+func TestDetectPythonPyJWT(t *testing.T) {
+	_, eps := detectPin(t, realrepo.AppStorePython)
+	same(t, rows(eps), []string{
+		"appstoreserverlibrary/api_client.py:1713 ES256 python/PyJWT sign P-256 | AUTH-JWT-CLASSICAL blocked",
+		"appstoreserverlibrary/jws_signature_creator.py:39 ES256 python/PyJWT sign P-256 | AUTH-JWT-CLASSICAL blocked",
+		"appstoreserverlibrary/signed_data_verifier.py:179 ES256 python/PyJWT verify P-256 | AUTH-JWT-CLASSICAL blocked",
+	})
+}
+
+// PyAPNs2 keeps its only signing site (a constant, ES256, and the call that
+// reads it) in apns2/credentials.py. The repository layer refuses to read
+// files named like credentials, so Pledge reports nothing here: a known
+// miss, kept visible by this test, and never a wrong finding. The scanner
+// itself reads the same shape correctly.
+func TestDetectPythonConstant(t *testing.T) {
+	dir, eps := detectPin(t, realrepo.PyAPNs2)
+	if len(eps) != 0 {
+		t.Fatalf("%v", rows(eps))
+	}
+	if !repo.IsSecretPath("apns2/credentials.py") {
+		t.Fatal("the miss is expected only because the path is refused")
+	}
+	_ = dir
+	hits := scanPython([]byte("import jwt\n\nDEFAULT_TOKEN_ENCRYPTION_ALGORITHM = 'ES256'\n\ndef f(k, encryption_algorithm=DEFAULT_TOKEN_ENCRYPTION_ALGORITHM):\n    return jwt.encode({}, k, algorithm=encryption_algorithm)\n"))
+	if len(hits) != 1 || hits[0].role != "constant" || hits[0].alg != "ES256" || hits[0].line != 3 || hits[0].library != "PyJWT" {
+		t.Fatalf("%+v", hits)
+	}
+}
+
+const nodeApp = `// Tokens used to be signed with algorithm: 'RS256' (see ADR 12).
+import jwt from 'jsonwebtoken'
+/* algorithms: ['ES256'] was considered */
+const doc = "set algorithm: 'ES512' in the options"
+export const sign = (claims, key) => jwt.sign(claims, key, { algorithm: 'ES384', expiresIn: '1h' })
+export const session = (claims, secret) => jwt.sign(claims, secret, { algorithm: 'HS256' })
+export const verify = (token, key) => jwt.verify(token, key, { algorithms: ['ES384', 'EdDSA'] })
+export const legacy = (claims, secret) => jwt.sign(claims, secret)
+`
+
+const joseApp = `import { SignJWT, jwtVerify } from 'jose'
+const ALG = 'EdDSA'
+export const sign = (c, k) => new SignJWT(c).setProtectedHeader({ alg: 'ES256', typ: 'JWT' }).sign(k)
+`
+
+const pyApp = `"""Issue tokens. Never use algorithm="none"."""
+import jwt  # PyJWT
+
+# jwt.encode(payload, key, algorithm="RS256") is what the old service did
+def issue(payload, key):
+    return jwt.encode(payload, key, algorithm="HS256")
+
+def check(token, key):
+    return jwt.decode(token, key, algorithms=["RS256", "HS256"])
+`
+
+const javaApp = `package com.example;
+
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.SignatureAlgorithm;
+
+class Tokens {
+    // SignatureAlgorithm.HS512 was used before
+    String issue(java.security.Key key) {
+        return Jwts.builder().setSubject("u").signWith(key, SignatureAlgorithm.ES256).compact();
+    }
+    String issue2(java.security.Key key) {
+        return Jwts.builder().subject("u").signWith(key, Jwts.SIG.RS256).compact();
+    }
+}
+`
+
+var jwks = `{"keys": [
+  {"kty": "EC", "crv": "P-256", "kid": "ec-1", "use": "sig", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"},
+  {"kty": "RSA", "kid": "rsa-2048", "alg": "RS256", "e": "AQAB", "n": "` + n2048 + `"},
+  {"kty": "RSA", "kid": "rsa-3072", "alg": "PS256", "e": "AQAB", "n": "` + n3072 + `"},
+  {"kty": "EC", "crv": "P-256", "kid": "private-one", "d": "should-never-be-here", "x": "a", "y": "b"},
+  {"kty": "oct", "kid": "hmac", "k": "c2VjcmV0"}
+]}
+`
+
+var (
+	n2048 = strings.Repeat("u", 341) + "Q" // 342 base64url characters: 256 bytes
+	n3072 = strings.Repeat("u", 512)       // 384 bytes
+)
+
+// Every language, with the traps: algorithm names in comments, docstrings
+// and prose are not sites; HS256 is recorded but not flagged; a private JWK
+// is never recorded.
+func TestSyntheticTree(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"web/auth.js":                    nodeApp,
+		"web/jose.mjs":                   joseApp,
+		"web/unrelated.js":               "const options = { algorithm: 'ES256' } // not a JWT library\n",
+		"web/auth.test.js":               nodeApp,
+		"api/tokens.py":                  pyApp,
+		"api/tests/test_tokens.py":       pyApp,
+		"svc/Tokens.java":                javaApp,
+		"svc/application.yml":            "spring:\n  security:\n    oauth2:\n      resourceserver:\n        jwt:\n          jws-algorithms: ES256 # was RS256\n          # jws-algorithms: PS512\n",
+		"idp/client.json":                "{\"client_id\": \"web\", \"id_token_signed_response_alg\": \"RS256\", \"token_endpoint_auth_method\": \"none\"}\n",
+		"idp/realm.json":                 "{\"realm\": \"main\", \"defaultSignatureAlgorithm\": \"ES384\"}\n",
+		"idp/.well-known/jwks.json":      jwks,
+		"docs/README.md":                 "Use `algorithm: 'ES256'` with jsonwebtoken.\n",
+		"node_modules/jsonwebtoken/x.js": nodeApp,
+	})
+	in, out := Inventory(repo.Open(dir))
+	same(t, rows(in), []string{
+		"api/tokens.py:9 RS256 python/PyJWT verify ? | AUTH-JWT-CLASSICAL blocked",
+		"idp/.well-known/jwks.json:2 ES256 config/jwks jwks P-256 | AUTH-JWT-CLASSICAL blocked",
+		"idp/.well-known/jwks.json:3 RS256 config/jwks jwks RSA-2048 | AUTH-JWT-CLASSICAL blocked",
+		"idp/.well-known/jwks.json:4 PS256 config/jwks jwks RSA-3072 | AUTH-STOPGAP recorded",
+		"idp/client.json:1 RS256 config/oidc-config config ? | AUTH-JWT-CLASSICAL blocked",
+		"idp/realm.json:1 ES384 config/keycloak config P-384 | AUTH-STOPGAP recorded",
+		"svc/Tokens.java:9 ES256 java/jjwt sign P-256 | AUTH-JWT-CLASSICAL blocked",
+		"svc/Tokens.java:12 RS256 java/jjwt sign ? | AUTH-JWT-CLASSICAL blocked",
+		"svc/application.yml:6 ES256 config/spring-security config P-256 | AUTH-JWT-CLASSICAL blocked",
+		"web/auth.js:5 ES384 node/jsonwebtoken sign P-384 | AUTH-STOPGAP recorded",
+		"web/auth.js:7 ES384 node/jsonwebtoken verify P-384 | AUTH-STOPGAP recorded",
+		"web/auth.js:7 EdDSA node/jsonwebtoken verify Ed25519 | AUTH-JWT-CLASSICAL blocked",
+		"web/jose.mjs:2 EdDSA node/jose constant Ed25519 | AUTH-JWT-CLASSICAL blocked",
+		"web/jose.mjs:3 ES256 node/jose sign P-256 | AUTH-JWT-CLASSICAL blocked",
+	})
+	var hs []string
+	for _, e := range out {
+		hs = append(hs, fmt.Sprintf("%s:%d %s", e.File, e.Line, e.Attrs[authreport.AttrAlg]))
+	}
+	if strings.Join(hs, " ") != "api/tokens.py:6 HS256 api/tokens.py:9 HS256 web/auth.js:6 HS256" {
+		t.Errorf("HS256 is recorded as not in scope, once per site: %v", hs)
+	}
+	for _, e := range in {
+		if strings.Contains(e.Attrs["detail"], "private-one") || strings.Contains(e.Attrs["detail"], "hmac") {
+			t.Fatal("a private or symmetric JWK was recorded")
+		}
+	}
+
+	rep, err := BlockerReport(repo.Open(dir), "acme/shop", policy.Default(), map[string]any{"sub": "u1", "roles": []string{"admin"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := rep.Markdown()
+	for _, want := range []string{"Pledge found 14 place(s)", "`web/auth.js:6` (sign) | jsonwebtoken (node) | HS256 | not-in-scope",
+		"jjwt (java) cannot sign or verify ML-DSA", "| jose (node) | yes |", "Key size not visible in the code",
+		"| ML-DSA-65 | target | 3,309 | 5,100 | does not fit | fits |", "A ML-DSA-65 token is", "Your claim set"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("report lacks %q", want)
+		}
+	}
+	if len(rep.Sites) != 14 || len(rep.OutOfScope) != 3 || len(rep.CallerSizes) == 0 {
+		t.Errorf("sites %d out of scope %d", len(rep.Sites), len(rep.OutOfScope))
+	}
+}
+
+// Through the engine a signing site is blocked with the report text, and
+// nothing is run or changed. A stopgap site is recorded as unverified:
+// nothing was run for it either.
+func TestEngineBlocksTokenSites(t *testing.T) {
+	dir, eps := detectPin(t, realrepo.AppleAuthNode)
+	eng := &fix.Engine{D: &sandbox.Docker{}, Log: t.Logf}
+	out, err := eng.Fix(context.Background(), dir, eps[0], policy.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != fix.Blocked || out.Diff != "" || out.Before != nil || out.Recipe != "" || len(out.Attempts) != 0 {
+		t.Fatalf("%s %+v", out.Status, out)
+	}
+	if out.Finding.Code != finding.JWTAlgClassical || out.Finding.Status != finding.StatusBlocked {
+		t.Errorf("%s %s", out.Finding.Code, out.Finding.Status)
+	}
+	for _, want := range []string{"Token signing is reported, not changed automatically", "jsonwebtoken cannot sign ML-DSA today", "ML-DSA-65 token is 5,100 bytes",
+		"over the 4,096-byte cookie limit", "Authorization header", "ES384", "RS256/PS256 with a 3072-bit key"} {
+		if !strings.Contains(out.Blocker, want) {
+			t.Errorf("blocker lacks %q:\n%s", want, out.Blocker)
+		}
+	}
+
+	if !sandbox.Available() {
+		t.Skip("the stopgap case creates a sandbox session")
+	}
+	sdir := writeTree(t, map[string]string{"auth.js": nodeApp})
+	in, _ := Inventory(repo.Open(sdir))
+	out, err = eng.Fix(context.Background(), sdir, in[0], policy.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != fix.Unverified || out.Finding.Code != finding.AuthStopgap || out.Diff != "" || !strings.Contains(out.Blocker, "Nothing is run and no signing key is read") {
+		t.Fatalf("%s %s %q", out.Status, out.Finding.Code, out.Blocker)
+	}
+}
+
+func TestLexerSkipsCommentsAndStrings(t *testing.T) {
+	toks := lex([]byte("a // b\n/* c\n d */ e 'f' `g\nh` 1.5 x.y"), styleJS)
+	var parts []string
+	for _, tk := range toks {
+		parts = append(parts, fmt.Sprintf("%d:%s@%d", tk.kind, tk.text, tk.line))
+	}
+	if got := strings.Join(parts, " "); got != "0:a@1 0:e@3 1:f@3 1:g\nh@3 2:1.5@4 0:x@4 3:.@4 0:y@4" {
+		t.Fatalf("%q", got)
+	}
+	py := lex([]byte("x = 1 # algorithm='ES256'\n'''doc\nalgorithm=\"ES256\"'''\ny"), stylePy)
+	if len(py) != 5 || py[3].kind != tString || py[4].line != 4 {
+		t.Fatalf("%+v", py)
+	}
+}

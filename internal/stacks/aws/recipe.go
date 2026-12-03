@@ -1,0 +1,178 @@
+package aws
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/policy"
+	"github.com/pledge-dev/pledge/internal/repo"
+	"github.com/pledge-dev/pledge/internal/stack"
+)
+
+// RecipeVersion changes whenever the edit logic changes.
+const RecipeVersion = "aws-lb-kx@1.0.0"
+
+// Recipe implements stack.Fixer.
+func (Stack) Recipe() string { return RecipeVersion }
+
+// RenderGroups implements stack.GroupSyntax. A listener has no group list,
+// only a policy name; the engine calls this when the policy comes from an
+// expression that has to be traced.
+func (Stack) RenderGroups(policy.KX) string { return RecommendedPQ }
+
+// ParseGroups implements stack.GroupSyntax. A policy name is not a group
+// list, so nothing a tracer proposes is accepted as one.
+func (Stack) ParseGroups(string) ([]string, [][]string) { return nil, nil }
+
+// insertTF adds ssl_policy to a listener block, after the protocol line when
+// there is one, aligned with it.
+func insertTF(data []byte, b *hclBlock, value string) []byte {
+	var anchor *hclAttr
+	for _, name := range []string{"protocol", "certificate_arn", "port", "load_balancer_arn"} {
+		if anchor = b.attr(name); anchor != nil {
+			break
+		}
+	}
+	lineEnd := func(o int) int {
+		if i := strings.IndexByte(string(data[o:]), '\n'); i >= 0 {
+			return o + i + 1
+		}
+		return len(data)
+	}
+	indent, eq, at := "  ", 0, lineEnd(b.BodyStart)
+	if anchor != nil {
+		ls := strings.LastIndexByte(string(data[:anchor.Start]), '\n') + 1
+		indent, eq, at = string(data[ls:anchor.Start]), anchor.EqCol, lineEnd(anchor.ExprEnd)
+	}
+	name := indent + "ssl_policy"
+	for len(name) < eq-1 {
+		name += " "
+	}
+	line := fmt.Sprintf("%s = %q\n", name, value)
+	out := append([]byte{}, data[:at]...)
+	if at > 0 && data[at-1] != '\n' {
+		out = append(out, '\n')
+	}
+	return append(append(out, line...), data[at:]...)
+}
+
+// Fix implements stack.Fixer.
+//
+// Preconditions: the policy can be traced to text in this repository. The
+// edit: replace the policy name with the post-quantum policy of the same
+// line (FIPS stays FIPS), or add it where the listener names none.
+// Observability: none; the negotiated group appears in the load balancer's
+// connection logs, which this repository may or may not enable.
+func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixContext) (*stack.Change, error) {
+	s, err := findSite(r, ep.ID)
+	if err != nil {
+		return nil, err
+	}
+	if s.unresolved != "" {
+		return nil, &stack.Unresolved{File: s.rel, Line: s.ep.Line, Expr: s.expr, Reason: s.unresolved}
+	}
+	ch := &stack.Change{}
+	files := map[string]bool{}
+	var target, old string
+
+	if s.unset {
+		old, target = DefaultPolicy, RecommendedPQ
+		var out []byte
+		if s.tf != nil {
+			out = insertTF(s.tfData, s.tf, target)
+			if _, err := parseHCL(out); err != nil {
+				return nil, fmt.Errorf("aws-lb: edit to %s produced invalid HCL: %w", s.rel, err)
+			}
+		} else {
+			q := byte(0)
+			if k, _ := mapGet(s.props, "Protocol"); k != nil {
+				_, v := mapGet(s.props, "Protocol")
+				q = s.doc.quoteOf(v)
+			}
+			if out, err = s.doc.addKey(s.props, "SslPolicy", yq(target, q)); err != nil {
+				return nil, fmt.Errorf("aws-lb: %s: %w", s.rel, err)
+			}
+			if _, err := parseYAML(out); err != nil {
+				return nil, fmt.Errorf("aws-lb: edit to %s produced an invalid template: %w", s.rel, err)
+			}
+		}
+		if err := r.Write(s.rel, out); err != nil {
+			return nil, err
+		}
+		files[s.rel] = true
+		ch.Steps = append(ch.Steps, fmt.Sprintf("Set the security policy of `%s` to `%s` in `%s`. None was set, so `%s` applied.", s.ep.Name, target, s.rel, DefaultPolicy))
+	} else {
+		// Replace every classical policy the listener can resolve to, last
+		// offset first so earlier ranges stay valid.
+		lits := append([]lit{}, s.lits...)
+		sort.Slice(lits, func(i, j int) bool {
+			if lits[i].file != lits[j].file {
+				return lits[i].file < lits[j].file
+			}
+			return lits[i].start > lits[j].start
+		})
+		for _, l := range lits {
+			if IsPQ(l.value) {
+				continue
+			}
+			data, err := r.Read(l.file)
+			if err != nil {
+				return nil, err
+			}
+			want := Replacement(l.value)
+			text := want
+			if l.bare {
+				text = fmt.Sprintf("%q", want)
+			}
+			if l.end > len(data) || (!l.bare && string(data[l.start:l.end]) != l.value) {
+				return nil, fmt.Errorf("aws-lb: %s changed while it was being edited", l.file)
+			}
+			out := append(append(append([]byte{}, data[:l.start]...), text...), data[l.end:]...)
+			if strings.HasSuffix(l.file, ".tf") {
+				_, err = parseHCL(out)
+			} else {
+				_, err = parseYAML(out)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("aws-lb: edit to %s produced an invalid file: %w", l.file, err)
+			}
+			if err := r.Write(l.file, out); err != nil {
+				return nil, err
+			}
+			files[l.file] = true
+			was := l.value
+			if was == "" {
+				was = "null, so " + DefaultPolicy + " applied"
+			}
+			step := fmt.Sprintf("Set the security policy to `%s` in `%s` line %d (was `%s`).", want, l.file, l.line, was)
+			if l.via != "" {
+				step += fmt.Sprintf(" `%s` in `%s` reads it through %s; every other listener that reads it changes too.", s.ep.Name, s.rel, l.via)
+			}
+			ch.Steps = append(ch.Steps, step)
+			if target == "" {
+				target, old = want, was
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil, &stack.NoChange{Reason: "the listener already uses a post-quantum security policy"}
+	}
+	for f := range files {
+		ch.Files = append(ch.Files, f)
+	}
+	sort.Strings(ch.Files)
+	ch.Summary = fmt.Sprintf("Moves the load balancer listener %s to the post-quantum security policy %s.", s.ep.Name, target)
+	ch.Notes = []string{
+		fmt.Sprintf("AWS post-quantum policies still accept clients that offer only classical P-256 or X25519, and Application Load Balancers do not support custom policies. A listener on %s therefore negotiates X25519MLKEM768 with clients that offer it, but it can never pass tests T4 and T5 of the %s profile, which expect X25519-only and P-256-only clients to be refused.", target, kx.Profile),
+		fmt.Sprintf("%s accepts TLS 1.2 and TLS 1.3 only, with a restricted cipher list. Clients that relied on older protocol versions or ciphers allowed by %s will stop connecting. Pledge has not tested this.", target, strings.TrimPrefix(old, "null, so ")),
+		"The policy name comes from Pledge's list of AWS post-quantum policies (recorded 3 December 2026). Check it against the current AWS documentation before applying.",
+	}
+	if kx.TLS12 == "disable" {
+		ch.Notes = append(ch.Notes, "The policy file disables TLS 1.2, but Pledge's list has no post-quantum policy limited to TLS 1.3, so TLS 1.2 stays enabled on this listener.")
+	}
+	// Nobody is listed as affected: the post-quantum policy keeps accepting
+	// the classical clients the baseline saw.
+	return ch, nil
+}

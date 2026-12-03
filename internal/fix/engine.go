@@ -228,6 +228,13 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 	}
 	out.Finding = finding.ClassifyAny(ep, pol, kx)
 
+	// A layer's classifier may already know that no change in this
+	// repository applies (a public certificate, a token signing site): the
+	// outcome is its blocker report, and nothing is run or changed.
+	if ep.Layer == "auth" && out.Finding.Status == finding.StatusBlocked && out.Finding.Blocker != "" {
+		return blocked(out.Finding.Blocker)
+	}
+
 	if !canRig {
 		out.Status = Unverified
 		out.Finding.Status = finding.StatusUnverified
@@ -289,6 +296,12 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 			out.Finding.Message = "The unchanged service passes every test of the SSH suite under the " + string(pol.SSH.Profile) + " profile."
 		}
 		out.Finding.Fix = ""
+		if ep.Layer == "auth" {
+			// The auth classifier names the state itself (stopgap or
+			// target); the suite confirmed it.
+			out.Finding = finding.ClassifyAny(ep, pol, kx)
+			out.Finding.Confirmed = true
+		}
 		return out, nil
 	}
 	if ep.Layer == "" || ep.Layer == "tls" {
