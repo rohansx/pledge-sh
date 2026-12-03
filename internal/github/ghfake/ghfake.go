@@ -27,15 +27,17 @@ import (
 
 // PR is a stored pull request.
 type PR struct {
-	Number  int    `json:"number"`
-	HTMLURL string `json:"html_url"`
-	State   string `json:"state"`
-	Merged  bool   `json:"merged"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	Head    string `json:"-"`
-	Base    string `json:"-"`
-	Draft   bool   `json:"draft"`
+	Number    int      `json:"number"`
+	HTMLURL   string   `json:"html_url"`
+	State     string   `json:"state"`
+	Merged    bool     `json:"merged"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
+	Head      string   `json:"-"`
+	Base      string   `json:"-"`
+	Draft     bool     `json:"draft"`
+	Labels    []string `json:"-"`
+	Reviewers []string `json:"-"`
 }
 
 // Issue is a stored issue.
@@ -275,6 +277,32 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 				reply(200, pr)
 				return
 			}
+		}
+		reply(404, nil)
+	case (strings.HasSuffix(rest, "/labels") || strings.HasSuffix(rest, "/requested_reviewers")) && r.Method == "POST":
+		parts := strings.Split(rest, "/")
+		n, _ := strconv.Atoi(parts[2])
+		for _, pr := range s.PRs[repo] {
+			if pr.Number != n {
+				continue
+			}
+			add := func(dst *[]string, key string) {
+				vals, _ := in[key].([]any)
+				for _, v := range vals {
+					name, _ := v.(string)
+					dup := false
+					for _, have := range *dst {
+						dup = dup || have == name
+					}
+					if !dup {
+						*dst = append(*dst, name)
+					}
+				}
+			}
+			add(&pr.Labels, "labels")
+			add(&pr.Reviewers, "reviewers")
+			reply(200, pr)
+			return
 		}
 		reply(404, nil)
 	case rest == "/issues" && r.Method == "GET":

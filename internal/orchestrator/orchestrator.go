@@ -536,6 +536,10 @@ func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, 
 		if err != nil {
 			return "", "", err
 		}
+		if err := s.GH.Decorate(ctx, repo.InstallationID, repo.FullName, pr.Number, pol.PullRequests.Labels, pol.PullRequests.Reviewers); err != nil {
+			// A reviewer who cannot be requested must not lose the pull request.
+			s.logf("job %d: labels or reviewers not applied: %v", job.ID, err)
+		}
 		set(func(it *store.Item) { it.PR, it.PRURL, it.PRState = pr.Number, pr.HTMLURL, "open" })
 		return store.Published, "pull request " + strconv.Itoa(pr.Number) + ", record " + rec.ID, nil
 	case fix.Ready:

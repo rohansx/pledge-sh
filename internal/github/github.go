@@ -257,6 +257,20 @@ func (c *Client) EnsurePR(ctx context.Context, installation int64, repo, head, b
 	return &pr, err
 }
 
+// Decorate adds labels and requests reviewers on a pull request. Both calls
+// are additive, so repeating them is harmless.
+func (c *Client) Decorate(ctx context.Context, installation int64, repo string, number int, labels, reviewers []string) error {
+	if len(labels) > 0 {
+		if err := c.api(ctx, installation, "POST", fmt.Sprintf("/repos/%s/issues/%d/labels", repo, number), map[string]any{"labels": labels}, nil); err != nil {
+			return err
+		}
+	}
+	if len(reviewers) > 0 {
+		return c.api(ctx, installation, "POST", fmt.Sprintf("/repos/%s/pulls/%d/requested_reviewers", repo, number), map[string]any{"reviewers": reviewers}, nil)
+	}
+	return nil
+}
+
 // Issue is an issue Pledge opened.
 type Issue struct {
 	Number  int    `json:"number"`

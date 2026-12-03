@@ -163,11 +163,18 @@ func TestInstallScanFixMerge(t *testing.T) {
 		t.Fatalf("usage %+v", u)
 	}
 
-	// Running the fix again updates the same pull request.
+	// Running the fix again updates the same pull request. A policy saved in
+	// between adds its labels and reviewers.
+	if _, err := w.svc.SetPolicy(ctx, repo, "version: 1\npull_requests:\n  labels: [security, pledge]\n  reviewers: [ann]\n", "ann"); err != nil {
+		t.Fatal(err)
+	}
 	w.svc.RequestFix(ctx, repo, ep.ID)
 	w.drain()
 	if len(w.gh.PRs[repo]) != 1 {
 		t.Fatal("second run opened a second pull request")
+	}
+	if got := w.gh.PRs[repo][0]; strings.Join(got.Labels, ",") != "security,pledge" || strings.Join(got.Reviewers, ",") != "ann" {
+		t.Fatalf("labels %v reviewers %v", got.Labels, got.Reviewers)
 	}
 
 	// Pledge's own pull request passes its check.
@@ -210,7 +217,7 @@ func TestInstallScanFixMerge(t *testing.T) {
 		t.Fatal("invalid policy saved")
 	}
 	v, err := w.svc.SetPolicy(ctx, repo, "version: 1\nkey_exchange:\n  profile: strict\n", "ann")
-	if err != nil || v != 1 {
+	if err != nil || v != 2 {
 		t.Fatal(v, err)
 	}
 	if it = w.item(repo, file); it.Finding.Status == finding.StatusReady {
