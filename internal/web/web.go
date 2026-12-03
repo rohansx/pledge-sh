@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pledge-dev/pledge/internal/billing"
 	"github.com/pledge-dev/pledge/internal/export"
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/github"
@@ -60,6 +61,9 @@ type Server struct {
 	AdminToken string
 	// Signer's public key is published at /keys so anyone can check a record.
 	Signer *record.LocalSigner
+	// TeamPriceCents is the per-repository monthly price used on the usage
+	// statement. Zero meters without pricing.
+	TeamPriceCents int
 	// Secure marks cookies HTTPS-only (set unless serving plain HTTP locally).
 	Secure bool
 	Now    func() time.Time
@@ -97,6 +101,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{owner}/{name}/policy", s.auth(s.postPolicy))
 	mux.HandleFunc("GET /repos/{owner}/{name}/export/{format}", s.auth(s.exportFile))
 	mux.HandleFunc("GET /repos/{owner}/{name}/jobs/{id}", s.auth(s.jobJSON))
+	mux.HandleFunc("POST /repos/{owner}/{name}/plan", s.auth(s.postPlan))
+	mux.HandleFunc("GET /usage.csv", s.auth(s.usageCSV))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -254,7 +260,8 @@ func (s *Server) repoPage(w http.ResponseWriter, r *http.Request, csrf string) {
 	jobs, _ := s.Store.Jobs(r.Context(), rp.FullName, 15)
 	usage, _ := s.Store.GetUsage(r.Context(), rp.FullName, s.now().UTC().Format("2006-01"))
 	s.render(w, "repo.html", map[string]any{"Title": rp.FullName, "Repo": rp, "Items": items, "Jobs": jobs,
-		"Counts": scan.Count(findingsOf(items)), "Usage": usage, "CSRF": csrf, "Notice": r.URL.Query().Get("notice")})
+		"Counts": scan.Count(findingsOf(items)), "Usage": usage,
+		"Plans": []string{billing.None, billing.Team, billing.Enterprise, billing.OpenSource}, "CSRF": csrf, "Notice": r.URL.Query().Get("notice")})
 }
 
 func back(w http.ResponseWriter, r *http.Request, rp *store.Repo, notice string) {
@@ -355,6 +362,10 @@ func (s *Server) exportFile(w http.ResponseWriter, r *http.Request, _ string) {
 	case "csv":
 		send("text/csv", name+".csv", []byte(export.CSV(fs)))
 	case "evidence":
+		if !billing.Allows(rp.Plan, billing.Evidence) {
+			http.Error(w, billing.Refusal(rp.Plan, billing.Evidence), http.StatusPaymentRequired)
+			return
+		}
 		data, err := s.evidence(r, rp, fs)
 		if err != nil {
 			http.Error(w, err.Error(), 500)
@@ -466,4 +477,42 @@ func (s *Server) jobJSON(w http.ResponseWriter, r *http.Request, _ string) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(job)
+}
+
+func (s *Server) postPlan(w http.ResponseWriter, r *http.Request, _ string) {
+	rp, ok := s.repo(w, r)
+	if !ok {
+		return
+	}
+	plan := r.FormValue("plan")
+	if !billing.Valid(plan) {
+		http.Error(w, "unknown plan", http.StatusBadRequest)
+		return
+	}
+	rp.Plan = plan
+	if err := s.Store.UpsertRepo(r.Context(), rp); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	back(w, r, rp, "saved")
+}
+
+// usageCSV is the month's metering statement: ?month=2026-12, default now.
+func (s *Server) usageCSV(w http.ResponseWriter, r *http.Request, _ string) {
+	month := r.URL.Query().Get("month")
+	if month == "" {
+		month = s.now().UTC().Format("2006-01")
+	}
+	if _, err := time.Parse("2006-01", month); err != nil {
+		http.Error(w, "month must look like 2026-12", http.StatusBadRequest)
+		return
+	}
+	st, err := billing.Build(r.Context(), s.Store, month, s.TeamPriceCents)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv")
+	w.Header().Set("Content-Disposition", `attachment; filename="pledge-usage-`+month+`.csv"`)
+	io.WriteString(w, st.CSV())
 }

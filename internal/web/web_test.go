@@ -238,7 +238,22 @@ func TestRecordPageAndEvidence(t *testing.T) {
 		t.Fatal("altered record shown as valid")
 	}
 
-	e.login()
+	csrf := e.login()
+	// Evidence export is an Enterprise feature; the refusal says so.
+	if code, body := e.get("/repos/acme/web/export/evidence"); code != http.StatusPaymentRequired || !strings.Contains(body, "Enterprise") {
+		t.Fatalf("ungated evidence: %d", code)
+	}
+	if code, _ := e.post("/repos/acme/web/plan", url.Values{"csrf": {csrf}, "plan": {"platinum"}}); code != http.StatusBadRequest {
+		t.Fatal("unknown plan accepted")
+	}
+	e.post("/repos/acme/web/plan", url.Values{"csrf": {csrf}, "plan": {"enterprise"}})
+	e.st.AddUsage(ctx, "acme/web", time.Now().UTC().Format("2006-01"), store.Usage{Fixes: 2})
+	if code, body := e.get("/usage.csv"); code != 200 || !strings.Contains(body, "acme/web,enterprise,false,0,0,2") {
+		t.Fatalf("usage: %d %s", code, body)
+	}
+	if code, _ := e.get("/usage.csv?month=December"); code != http.StatusBadRequest {
+		t.Fatal("bad month accepted")
+	}
 	for format, want := range map[string]string{"cyclonedx": `"specVersion": "1.6"`, "sarif": `"2.1.0"`, "csv": "code,status"} {
 		if code, body := e.get("/repos/acme/web/export/" + format); code != 200 || !strings.Contains(body, want) {
 			t.Fatalf("%s: %d", format, code)

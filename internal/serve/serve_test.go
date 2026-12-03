@@ -30,6 +30,11 @@ func TestFromEnv(t *testing.T) {
 		t.Fatal("bad worker count accepted")
 	}
 	env["PLEDGE_WORKERS"] = "4"
+	env["PLEDGE_DEFAULT_PLAN"] = "gold"
+	if _, err := FromEnv(get); err == nil {
+		t.Fatal("unknown plan accepted")
+	}
+	env["PLEDGE_DEFAULT_PLAN"] = "team"
 	c, err := FromEnv(get)
 	if err != nil || c.Workers != 4 || c.Listen != ":8080" || c.APIURL != "https://api.github.com" {
 		t.Fatalf("%+v %v", c, err)

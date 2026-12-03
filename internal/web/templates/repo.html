@@ -17,6 +17,10 @@
 <a class="btn" href="/repos/{{.Repo.FullName}}/export/sarif">SARIF</a>
 <a class="btn" href="/repos/{{.Repo.FullName}}/export/csv">CSV</a>
 </div>
+<form class="row" method="post" action="/repos/{{.Repo.FullName}}/plan" style="margin-top:10px"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="plan" class="muted">Plan</label>
+<select id="plan" name="plan">{{$p := .Repo.Plan}}{{range .Plans}}<option value="{{.}}"{{if eq . $p}} selected{{end}}>{{.}}</option>{{end}}</select>
+<button>Set plan</button></form>
 <h2>Endpoints</h2>
 {{if .Items}}<div class="scroll"><table>
 <tr><th>Status</th><th>Finding</th><th>Where</th><th>Detail</th><th>Action</th></tr>

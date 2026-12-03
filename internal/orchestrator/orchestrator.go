@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pledge-dev/pledge/internal/billing"
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/fix"
 	"github.com/pledge-dev/pledge/internal/github"
@@ -39,6 +40,9 @@ type Service struct {
 	Signer record.Signer
 	// BaseURL is where the web interface is served; record links point there.
 	BaseURL string
+	// DefaultPlan is the plan a newly installed private repository gets
+	// (public repositories are always free). Empty means inventory only.
+	DefaultPlan string
 	// PerRepo caps concurrent jobs per repository (default 2).
 	PerRepo           int
 	NoExternalClients bool
@@ -130,9 +134,12 @@ type ghRepo struct {
 }
 
 func (s *Service) addRepo(ctx context.Context, installation int64, name string) error {
-	r := &store.Repo{FullName: name, InstallationID: installation, DefaultBranch: "main"}
-	if info, err := s.GH.Repo(ctx, installation, name); err == nil && info.DefaultBranch != "" {
-		r.DefaultBranch = info.DefaultBranch
+	r := &store.Repo{FullName: name, InstallationID: installation, DefaultBranch: "main", Plan: billing.None}
+	if info, err := s.GH.Repo(ctx, installation, name); err == nil {
+		if info.DefaultBranch != "" {
+			r.DefaultBranch = info.DefaultBranch
+		}
+		r.Plan = billing.PlanFor(info.Private, s.DefaultPlan)
 	}
 	if old, err := s.Store.GetRepo(ctx, name); err == nil {
 		old.InstallationID, old.DefaultBranch = installation, r.DefaultBranch
@@ -407,7 +414,7 @@ func (s *Service) runScan(ctx context.Context, job *store.Job, repo *store.Repo,
 	}
 	s.Store.AddUsage(ctx, repo.FullName, month(s.now()), store.Usage{Scans: 1})
 	queued := 0
-	if repo.AutoFix {
+	if repo.AutoFix && billing.Allows(repo.Plan, billing.Fix) {
 		// The policy caps how many Pledge pull requests may be open at once.
 		open := 0
 		for _, o := range prev {
@@ -445,6 +452,9 @@ func short(sha string) string {
 func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, dir string) (string, string, error) {
 	var p fixPayload
 	json.Unmarshal(job.Payload, &p)
+	if !billing.Allows(repo.Plan, billing.Fix) {
+		return store.Blocked, billing.Refusal(repo.Plan, billing.Fix), nil
+	}
 	sha, err := s.GH.Checkout(ctx, repo.InstallationID, repo.FullName, repo.DefaultBranch, dir)
 	if err != nil {
 		return "", "", err

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pledge-dev/pledge/internal/billing"
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/github"
 	"github.com/pledge-dev/pledge/internal/github/ghfake"
@@ -30,14 +31,16 @@ type world struct {
 	signer *record.LocalSigner
 }
 
-func setup(t *testing.T, repo, src string) *world {
+func setup(t *testing.T, repo, src string) *world { return setupPlan(t, repo, src, billing.Team) }
+
+func setupPlan(t *testing.T, repo, src, plan string) *world {
 	gh := ghfake.New(t)
 	gh.AddRepo(t, repo, src)
 	signer, _ := record.GenerateSigner("test-1")
 	st := store.NewMemory()
 	svc := &orchestrator.Service{
 		Store: st, GH: &github.Client{APIURL: gh.URL, GitURL: gh.GitURL, AppID: gh.AppID, Key: gh.Key},
-		Docker: &sandbox.Docker{}, Signer: signer, BaseURL: "https://pledge.test", NoExternalClients: true,
+		Docker: &sandbox.Docker{}, Signer: signer, DefaultPlan: plan, BaseURL: "https://pledge.test", NoExternalClients: true,
 		Log: t.Logf,
 	}
 	w := &world{t, gh, st, svc, signer}
@@ -256,6 +259,25 @@ func TestInvalidPolicyFailsTheScan(t *testing.T) {
 	js, _ := w.st.Jobs(ctx, "acme/broken", 1)
 	if len(items) != 1 || js[0].Kind != store.KindFix || js[0].Key != items[0].Finding.Endpoint.ID {
 		t.Fatalf("%+v %+v", items, js[0])
+	}
+}
+
+// A private repository with no plan is inventoried, but fixes are refused
+// with a message that says why. Nothing is cloned or built for the refusal.
+func TestPlanGatesFixes(t *testing.T) {
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "tls.conf"), []byte("ssl_protocols TLSv1.3;\nssl_ecdh_curve X25519;\n"), 0o644)
+	w := setupPlan(t, "acme/unpaid", src, "")
+	w.drain()
+	items, _ := w.st.Findings(ctx, "acme/unpaid")
+	if r, _ := w.st.GetRepo(ctx, "acme/unpaid"); r.Plan != billing.None || len(items) != 1 {
+		t.Fatalf("%+v %d", r, len(items))
+	}
+	j, _ := w.svc.RequestFix(ctx, "acme/unpaid", items[0].Finding.Endpoint.ID)
+	w.drain()
+	got, _ := w.st.GetJob(ctx, j.ID)
+	if got.State != store.Blocked || !strings.Contains(got.Error, "plan") || len(w.gh.PRs["acme/unpaid"]) != 0 {
+		t.Fatalf("%s %q", got.State, got.Error)
 	}
 }
 

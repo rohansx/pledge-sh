@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pledge-dev/pledge/internal/billing"
 	"github.com/pledge-dev/pledge/internal/cli"
 	"github.com/pledge-dev/pledge/internal/github"
 	"github.com/pledge-dev/pledge/internal/model"
@@ -42,6 +43,8 @@ type Config struct {
 	SigningKey    string // PLEDGE_SIGNING_KEY, path to the record-signing seed
 	SigningKeyID  string // PLEDGE_SIGNING_KEY_ID
 	Workers       int    // PLEDGE_WORKERS, default 2
+	DefaultPlan   string // PLEDGE_DEFAULT_PLAN for private repositories: none, team or enterprise
+	TeamPrice     int    // PLEDGE_TEAM_PRICE_CENTS, per repository per month, for the usage statement
 }
 
 // FromEnv reads the configuration and reports everything missing at once.
@@ -73,6 +76,17 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 	if len(c.AdminToken) < 16 {
 		return c, errors.New("PLEDGE_ADMIN_TOKEN must be at least 16 characters")
+	}
+	c.DefaultPlan = def("PLEDGE_DEFAULT_PLAN", billing.None)
+	if !billing.Valid(c.DefaultPlan) {
+		return c, fmt.Errorf("PLEDGE_DEFAULT_PLAN %q is not a plan (none, team, enterprise)", c.DefaultPlan)
+	}
+	if p := getenv("PLEDGE_TEAM_PRICE_CENTS"); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return c, errors.New("PLEDGE_TEAM_PRICE_CENTS must be a whole number of cents")
+		}
+		c.TeamPrice = n
 	}
 	if w := getenv("PLEDGE_WORKERS"); w != "" {
 		n, err := strconv.Atoi(w)
@@ -121,8 +135,8 @@ func Build(ctx context.Context, c Config, logf func(string, ...any)) (*web.Serve
 		logf("no model back end configured: recipes run, cases that need tracing are reported as blocked")
 	}
 	svc := &orchestrator.Service{Store: st, GH: &github.Client{APIURL: c.APIURL, GitURL: c.GitURL, AppID: c.AppID, Key: key},
-		Docker: &sandbox.Docker{}, Model: m, Signer: signer, BaseURL: c.BaseURL, Log: logf}
-	srv := &web.Server{Svc: svc, Store: st, WebhookSecret: []byte(c.WebhookSecret), AdminToken: c.AdminToken, Signer: signer,
+		Docker: &sandbox.Docker{}, Model: m, Signer: signer, BaseURL: c.BaseURL, DefaultPlan: c.DefaultPlan, Log: logf}
+	srv := &web.Server{Svc: svc, Store: st, WebhookSecret: []byte(c.WebhookSecret), AdminToken: c.AdminToken, Signer: signer, TeamPriceCents: c.TeamPrice,
 		Secure: strings.HasPrefix(c.BaseURL, "https://")}
 	return srv, svc, st, nil
 }
