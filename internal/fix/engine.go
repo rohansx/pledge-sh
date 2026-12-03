@@ -90,6 +90,15 @@ type Engine struct {
 	Now               func() time.Time
 	// Log receives one line per state transition.
 	Log func(format string, args ...any)
+	// Stage is told when the job moves between "building" (the unchanged
+	// service), "fixing" (an edit) and "verifying" (the edited service).
+	Stage func(stage string)
+}
+
+func (e *Engine) stage(s string) {
+	if e.Stage != nil {
+		e.Stage(s)
+	}
 }
 
 func (e *Engine) logf(format string, args ...any) {
@@ -235,6 +244,7 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 
 	// Baseline: build the service unchanged and run the suite. This confirms
 	// the finding and records the "before" state.
+	e.stage("building")
 	rigs, err := rigger.Rig(wr, ep)
 	var noRig *stack.ErrNoRig
 	if errors.As(err, &noRig) {
@@ -274,11 +284,21 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 		out.Status = Ready
 		out.Finding.Code, out.Finding.Status, out.Finding.Confirmed = finding.Ready, finding.StatusReady, true
 		out.Finding.Message = "The hybrid is negotiated and the service matches the " + string(kx.Profile) + " profile, confirmed by handshake test."
+		if ep.Layer == "ssh" {
+			out.Finding.Code = finding.SSHReady
+			out.Finding.Message = "The unchanged service passes every test of the SSH suite under the " + string(pol.SSH.Profile) + " profile."
+		}
 		out.Finding.Fix = ""
 		return out, nil
 	}
 	if ep.Layer == "" || ep.Layer == "tls" {
 		out.Finding = reclassify(out.Finding, base.Report, base.Live, ep, kx)
+	} else if base.Live.StackVersion != "" {
+		// Other layers: judge again with the version read from the running
+		// container, so the finding names what actually runs.
+		live := ep
+		live.StackVersion = base.Live.StackVersion
+		out.Finding = finding.ClassifyAny(live, pol, kx)
 	}
 	out.Finding.Confirmed = true
 
@@ -297,13 +317,14 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 		return l
 	}
 
-	fc := stack.FixContext{Baseline: base.Report, Live: base.Live}
+	fc := stack.FixContext{Baseline: base.Report, Live: base.Live, Policy: pol}
 	var lastErr, lastDiff string
 	var lastChange *stack.Change
 	epNow := ep
 	first := true
 	for attempt < MaxAttempts {
 		attempt++
+		e.stage("fixing")
 		at := Attempt{N: attempt, Source: "recipe"}
 		fc.Attempt = attempt
 		var change *stack.Change
@@ -414,6 +435,7 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 		}
 
 		// Build and verify on the edited copy.
+		e.stage("verifying")
 		rigsAfter, err := rigger.Rig(wr, epNow)
 		if err != nil {
 			at.Error = err.Error()
