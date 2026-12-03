@@ -4,11 +4,11 @@ Written 3 December 2026. "Verified" below means a test in this repository ran it
 
 ## Evaluation set
 
-`pledge eval` runs 35 cases: 25 real repositories pinned by commit and 10 seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim.
+`pledge eval` runs 42 cases: 35 on 28 real repositories pinned by commit, and 7 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim.
 
-Last full run: **35 of 35 correct, 0 unsafe**, with no model configured (recipes and deterministic tracing only). The first run of the nginx cases scored 7 of 10 and found two real bugs, both fixed: the server-log cross-check compared the wrong group under the `cnsa2` profile, and the `strict` profile failed its own proof because TLS 1.2 clients can no longer connect once no classical group is kept.
+Last full run, all 42 in one go: **42 of 42 correct, 0 unsafe**, with no model configured (recipes and deterministic tracing only). The first run of the nginx cases scored 7 of 10 and found two real bugs, both fixed: the server-log cross-check compared the wrong group under the `cnsa2` profile, and the `strict` profile failed its own proof because TLS 1.2 clients can no longer connect once no classical group is kept.
 
-The specification asked for 60 to 100 cases. There are 35.
+The specification asked for 60 to 100 cases. There are 42. Each expected outcome was written after watching the stack behave, so the set guards against regressions more than it measures accuracy on unseen repositories.
 
 ## Version 1: TLS key exchange
 
@@ -78,7 +78,7 @@ Known misses: files whose names look like secrets (`credentials.py`, `*-tls-secr
 | **Helm chart** | Structure checked by `deploy/deploytest`. Not linted with `helm`, not installed on a cluster. |
 | **Docker image** | The Dockerfile was not built to completion here: build containers in the development sandbox have no network for `go mod download`. |
 | Operator sign-in | One shared token. There is no per-user login and no GitHub OAuth. |
-| Policy `pull_requests` | `max_open_per_repo`, `labels` and `reviewers` are applied. `max_per_day` is parsed and not yet enforced. |
+| Policy `pull_requests` | `max_open_per_repo`, `max_per_day`, `labels` and `reviewers` are applied. The daily limit counts a pull request updated in the last 24 hours like one opened, so it errs low. Labels and reviewers were tested against the fake GitHub only. |
 
 ## From the plan, not achievable in code
 

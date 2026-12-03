@@ -423,8 +423,20 @@ func (s *Service) runScan(ctx context.Context, job *store.Job, repo *store.Repo,
 			}
 		}
 		limit := pol.PullRequests.MaxOpenPerRepo
+		// max_per_day counts pull requests opened or updated in the last 24
+		// hours plus those queued now. The store keeps one timestamp per
+		// finding, so an update counts like an opening: the limit errs low.
+		perDay, recent := pol.PullRequests.MaxPerDay, 0
+		for _, o := range prev {
+			if o.PR != 0 && s.now().Sub(o.Updated) < 24*time.Hour {
+				recent++
+			}
+		}
 		for _, f := range res.Findings {
 			if limit > 0 && open+queued >= limit {
+				break
+			}
+			if perDay > 0 && recent+queued >= perDay {
 				break
 			}
 			if f.Status != finding.StatusFixable || f.Endpoint.Layer == "policy" {

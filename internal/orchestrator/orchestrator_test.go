@@ -306,3 +306,33 @@ func TestEventsForUnknownRepositoriesAreIgnored(t *testing.T) {
 		t.Fatal(ran, err)
 	}
 }
+
+// pull_requests.max_per_day caps how many fixes one scan may queue.
+func TestDailyLimitCapsQueuedFixes(t *testing.T) {
+	src := t.TempDir()
+	for _, n := range []string{"a.conf", "b.conf", "c.conf"} {
+		os.WriteFile(filepath.Join(src, n), []byte("ssl_protocols TLSv1.3;\nssl_ecdh_curve X25519;\n"), 0o644)
+	}
+	w := setup(t, "acme/many", src)
+	w.drain()
+	r, _ := w.st.GetRepo(ctx, "acme/many")
+	r.AutoFix = true
+	w.st.UpsertRepo(ctx, r)
+	sha := w.gh.Commit(t, "acme/many", "main", map[string]string{".pledge/policy.yaml": "version: 1\npull_requests:\n  max_per_day: 2\n"})
+	w.event("push", map[string]any{"ref": "refs/heads/main", "after": sha, "repository": map[string]any{"full_name": "acme/many"},
+		"commits": []map[string]any{{"added": []string{".pledge/policy.yaml"}}}})
+	if ran, err := w.svc.RunOne(ctx, "w"); !ran || err != nil {
+		t.Fatal(ran, err)
+	}
+	items, _ := w.st.Findings(ctx, "acme/many")
+	js, _ := w.st.Jobs(ctx, "acme/many", 0)
+	fixes := 0
+	for _, j := range js {
+		if j.Kind == store.KindFix {
+			fixes++
+		}
+	}
+	if len(items) != 3 || fixes != 2 {
+		t.Fatalf("%d findings, %d fixes queued, want 3 and 2", len(items), fixes)
+	}
+}
