@@ -134,6 +134,36 @@ type Policy struct {
 	KeyExchange  KeyExchange  `yaml:"key_exchange,omitempty" json:"key_exchange"`
 	Overrides    []Override   `yaml:"overrides,omitempty" json:"overrides,omitempty"`
 	PullRequests PullRequests `yaml:"pull_requests,omitempty" json:"pull_requests"`
+	// Staging nominates live endpoints for managed services that cannot run
+	// in a container, such as cloud load balancers.
+	Staging []Staging `yaml:"staging,omitempty" json:"staging,omitempty"`
+	// SSH and Auth configure versions 2 and 3. See ssh.go and auth.go.
+	SSH  SSH  `yaml:"ssh,omitempty" json:"ssh"`
+	Auth Auth `yaml:"authentication,omitempty" json:"authentication"`
+	// Service says how to exercise the repository's own tests (T9).
+	Service Service `yaml:"service,omitempty" json:"service"`
+}
+
+// Staging maps files to a customer-nominated endpoint.
+type Staging struct {
+	Path       string `yaml:"path" json:"path"`
+	Endpoint   string `yaml:"endpoint" json:"endpoint"` // host:port
+	ServerName string `yaml:"server_name,omitempty" json:"server_name,omitempty"`
+}
+
+// Service describes repository-specific test hooks.
+type Service struct {
+	TestCommand []string `yaml:"test_command,omitempty" json:"test_command,omitempty"`
+}
+
+// StagingFor returns the staging endpoint nominated for a file, if any.
+func (p *Policy) StagingFor(file string) (Staging, bool) {
+	for _, s := range p.Staging {
+		if Match(s.Path, file) {
+			return s, true
+		}
+	}
+	return Staging{}, false
 }
 
 // baseline is a rule set maintained by Pledge and shipped as data.
@@ -239,6 +269,17 @@ func Parse(data []byte) (*Policy, error) {
 		if _, err := o.expiry(); err != nil {
 			return nil, fmt.Errorf("policy: override %q: expires must be YYYY-MM-DD", o.Path)
 		}
+	}
+	for _, st := range p.Staging {
+		if st.Path == "" || !strings.Contains(st.Endpoint, ":") {
+			return nil, fmt.Errorf("policy: staging entries need a path and an endpoint of the form host:port")
+		}
+	}
+	if err := p.SSH.validate(); err != nil {
+		return nil, err
+	}
+	if err := p.Auth.validate(); err != nil {
+		return nil, err
 	}
 	if p.PullRequests.MaxOpenPerRepo == 0 {
 		p.PullRequests.MaxOpenPerRepo = 5

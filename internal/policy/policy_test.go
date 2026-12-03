@@ -92,8 +92,8 @@ func TestValidation(t *testing.T) {
 	bad := []string{
 		"version: 2\n",
 		"version: 1\nkey_exchange: {profile: nope}\n",
-		"version: 1\noverrides:\n  - path: a/**\n    profile: strict\n    expires: 2027-01-01\n",          // no reason
-		"version: 1\noverrides:\n  - path: a/**\n    profile: strict\n    reason: because\n",               // no expiry
+		"version: 1\noverrides:\n  - path: a/**\n    profile: strict\n    expires: 2027-01-01\n", // no reason
+		"version: 1\noverrides:\n  - path: a/**\n    profile: strict\n    reason: because\n",     // no expiry
 		"version: 1\nkey_exchange: {tls12: maybe}\n",
 		"version: 1\nbaseline: unknown-baseline\n",
 	}

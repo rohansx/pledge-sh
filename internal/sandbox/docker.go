@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -75,8 +76,19 @@ type Container struct {
 	IP string
 }
 
-func run(ctx context.Context, args ...string) (string, error) {
+// RateLimited reports whether a log shows the registry throttling requests.
+func RateLimited(log string) bool {
+	l := strings.ToLower(log)
+	return strings.Contains(l, "429 too many requests") || strings.Contains(l, "toomanyrequests") || strings.Contains(l, "rate limit")
+}
+
+func run(ctx context.Context, args ...string) (string, error) { return runEnv(ctx, nil, args...) }
+
+func runEnv(ctx context.Context, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -132,6 +144,13 @@ func (d *Docker) Build(ctx context.Context, spec BuildSpec) (id, log string, err
 	}
 	args = append(args, spec.ContextDir)
 	log, err = run(ctx, args...)
+	if err != nil && RateLimited(log) {
+		// The registry refused a metadata request. The classic builder uses
+		// base images already in the local store without asking the registry.
+		var legacyLog string
+		legacyLog, err = runEnv(ctx, []string{"DOCKER_BUILDKIT=0"}, args...)
+		log += "\n[registry rate limit; retried with the classic builder]\n" + legacyLog
+	}
 	if err != nil {
 		return "", log, err
 	}
@@ -153,11 +172,23 @@ func (d *Docker) Pull(ctx context.Context, image string) error {
 	if _, err := d.ImageID(ctx, image); err == nil {
 		return nil
 	}
-	out, err := run(ctx, "pull", "-q", image)
-	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
+	var out string
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		out, err = run(ctx, "pull", "-q", image)
+		if err == nil {
+			return nil
+		}
+		if !RateLimited(out) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(15*(attempt+1)) * time.Second):
+		}
 	}
-	return nil
+	return fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
 }
 
 func (d *Docker) runArgs(spec RunSpec) []string {
