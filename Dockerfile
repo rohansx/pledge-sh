@@ -1,8 +1,13 @@
+# syntax=docker/dockerfile:1
 # The Pledge service: web front end and job workers in one binary.
+# Behind a TLS-inspecting proxy, pass its CA bundle as a build secret:
+#   docker build --secret id=extra_ca,src=/path/to/ca-bundle.crt .
 FROM golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=secret,id=extra_ca,required=false \
+    if [ -s /run/secrets/extra_ca ]; then export SSL_CERT_FILE=/run/secrets/extra_ca; fi; \
+    go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/pledge ./cmd/pledge \
  && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/kxproof ./cmd/kxproof
