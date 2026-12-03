@@ -482,11 +482,18 @@ func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, 
 			s.Store.Transition(ctx, job.ID, stage, "", s.now())
 		}
 	}
+	// Token counts are the client's totals before and after. With several
+	// workers sharing one client, concurrent jobs can be attributed to each
+	// other; the monthly sum across repositories stays exact.
+	in0, out0 := model.Totals(s.Model)
 	out, err := eng.Fix(ctx, dir, *ep, pol)
+	in1, out1 := model.Totals(s.Model)
 	if err != nil {
+		s.Store.AddUsage(ctx, repo.FullName, month(s.now()), store.Usage{ModelIn: in1 - in0, ModelOut: out1 - out0})
 		return "", "", err
 	}
-	s.Store.AddUsage(ctx, repo.FullName, month(s.now()), store.Usage{SandboxSeconds: out.SandboxSeconds, Fixes: 1})
+	s.Store.AddUsage(ctx, repo.FullName, month(s.now()),
+		store.Usage{SandboxSeconds: out.SandboxSeconds, Fixes: 1, ModelIn: in1 - in0, ModelOut: out1 - out0})
 
 	commitAfter := ""
 	branch := render.Branch(*ep)

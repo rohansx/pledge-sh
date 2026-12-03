@@ -138,3 +138,25 @@ func TestFixRealRepoEndToEnd(t *testing.T) {
 		t.Fatalf("after apply:\n%s", out)
 	}
 }
+
+func TestReports(t *testing.T) {
+	// trellis commits classical known_hosts entries: rotation is not clean.
+	dir := realrepo.Checkout(t, realrepo.RootsTrellis)
+	code, out, errs := run(t, pledge, "report", "ssh", dir)
+	if code != Findings || !strings.Contains(out, "known_hosts") {
+		t.Fatalf("%d\n%s\n%s", code, out, errs)
+	}
+	code, out, _ = run(t, pledge, "report", "ssh", "-json", dir)
+	if !json.Valid([]byte(out)) {
+		t.Fatal(out)
+	}
+	// apple-auth signs tokens with ES256.
+	dir = realrepo.Checkout(t, realrepo.AppleAuthNode)
+	code, out, errs = run(t, pledge, "report", "auth", dir)
+	if code != OK || !strings.Contains(out, "src/token.js") || !strings.Contains(out, "ES256") || !strings.Contains(out, "ML-DSA-44") {
+		t.Fatalf("%d\n%s\n%s", code, out, errs)
+	}
+	if code, _, _ = run(t, pledge, "report", "tls"); code != Usage {
+		t.Fatal("unknown report accepted")
+	}
+}

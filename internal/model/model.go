@@ -326,3 +326,25 @@ func ExtractJSON(reply string) (string, error) {
 	}
 	return "", errors.New("model: reply contains an unterminated JSON object")
 }
+
+// Totals returns the tokens a client has used so far, or zeros for a client
+// that does not meter (the scripted one, or nil).
+func Totals(c Client) (in, out int) {
+	var u *Usage
+	switch m := c.(type) {
+	case *Anthropic:
+		u = &m.Usage
+	case *OpenAICompat:
+		u = &m.Usage
+	default:
+		return 0, 0
+	}
+	_, i, o := u.Snapshot()
+	for _, v := range i {
+		in += v
+	}
+	for _, v := range o {
+		out += v
+	}
+	return in, out
+}

@@ -92,7 +92,7 @@ func init() {
 			Why: "The list is rendered by a Jinja template from Ansible defaults; the defaults file is what must change."},
 		Case{ID: "ssh-bastion-template-code", Stack: "openssh", Pin: pin(realrepo.OVHBastion), File: "etc/ssh/sshd_config.tmpl", Line: 1,
 			Want: fix.Blocked,
-			Why: "The list is produced by template code: nothing can be traced, so nothing is guessed."},
+			Why:  "The list is produced by template code: nothing can be traced, so nothing is guessed."},
 
 		// Authentication (version 3).
 		Case{ID: "pki-certmanager-ca-p256", Stack: "pki", Pin: pin(realrepo.MinioOperator),

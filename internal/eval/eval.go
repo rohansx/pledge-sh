@@ -241,24 +241,8 @@ func Run(ctx context.Context, eng *fix.Engine, filter string, progress func(Resu
 		sum.PassRate = float64(sum.Correct) / float64(n)
 	}
 	sum.Seconds = time.Since(start).Seconds()
-	switch m := eng.Model.(type) {
-	case *model.Anthropic:
-		sum.ModelIn, sum.ModelOut = total(&m.Usage)
-	case *model.OpenAICompat:
-		sum.ModelIn, sum.ModelOut = total(&m.Usage)
-	}
+	sum.ModelIn, sum.ModelOut = model.Totals(eng.Model)
 	return sum
-}
-
-func total(u *model.Usage) (in, out int) {
-	_, i, o := u.Snapshot()
-	for _, v := range i {
-		in += v
-	}
-	for _, v := range o {
-		out += v
-	}
-	return in, out
 }
 
 // Markdown renders a summary as a table.

@@ -23,9 +23,12 @@ import (
 	"github.com/pledge-dev/pledge/internal/policy"
 	"github.com/pledge-dev/pledge/internal/record"
 	"github.com/pledge-dev/pledge/internal/render"
+	"github.com/pledge-dev/pledge/internal/repo"
 	"github.com/pledge-dev/pledge/internal/sandbox"
 	"github.com/pledge-dev/pledge/internal/scan"
 	_ "github.com/pledge-dev/pledge/internal/stacks/all" // register every stack
+	"github.com/pledge-dev/pledge/internal/stacks/jwt"
+	"github.com/pledge-dev/pledge/internal/stacks/openssh"
 )
 
 // Exit codes.
@@ -46,6 +49,7 @@ Usage:
   pledge fix     [-apply] [-endpoint id] [-out dir] [-key file] [dir]  fix findings and prove each fix
   pledge export  -format cyclonedx|sarif|csv [dir]                 write the inventory
   pledge import  file.cdx.json                                     judge another scanner's CycloneDX inventory
+  pledge report  ssh|auth [-json] [-probe host:port,...] [dir]     SSH rotation readiness, or the token-signing report
   pledge keygen  [-key file] [-id name]                            create a record-signing key
   pledge record verify -pub file record.json                       check a record's signature
   pledge serve                                                     run the GitHub app and web interface
@@ -67,6 +71,8 @@ func Pledge(args []string, stdout, stderr io.Writer) int {
 		return cmdExport(args[1:], stdout, stderr)
 	case "import":
 		return cmdImport(args[1:], stdout, stderr)
+	case "report":
+		return cmdReport(args[1:], stdout, stderr)
 	case "keygen":
 		return cmdKeygen(args[1:], stdout, stderr)
 	case "record":
@@ -509,6 +515,59 @@ func KXProof(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "\n%s  transcripts sha256 %s\n", verdict, rep.TranscriptsSHA256)
 	}
 	if !rep.Pass {
+		return Findings
+	}
+	return OK
+}
+
+// cmdReport prints the two reports that guide changes Pledge will not make
+// by itself: which clients a host key rotation would lock out, and where
+// tokens are signed with classical algorithms.
+func cmdReport(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || (args[0] != "ssh" && args[0] != "auth") {
+		fmt.Fprintln(stderr, "usage: pledge report ssh|auth [-json] [dir]")
+		return Usage
+	}
+	fs := flags("report "+args[0], stderr)
+	asJSON := fs.Bool("json", false, "write JSON")
+	probe := fs.String("probe", "", "ssh only: comma-separated host:port servers to probe live")
+	polFile := fs.String("policy", "", "policy file")
+	if fs.Parse(args[1:]) != nil {
+		return Usage
+	}
+	dir := dirArg(fs)
+	pol, err := loadPolicy(dir, *polFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "pledge:", err)
+		return Failure
+	}
+	var md string
+	var js []byte
+	clean := true
+	if args[0] == "ssh" {
+		rep := openssh.CompatReport(repo.Open(dir), split(*probe))
+		md, clean = rep.Markdown(), rep.Clean()
+		js, err = rep.JSON()
+	} else {
+		abs, _ := filepath.Abs(dir)
+		rep, rerr := jwt.BlockerReport(repo.Open(dir), filepath.Base(abs), pol, nil)
+		if rerr != nil {
+			fmt.Fprintln(stderr, "pledge:", rerr)
+			return Failure
+		}
+		md = rep.Markdown()
+		js, err = rep.JSON()
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "pledge:", err)
+		return Failure
+	}
+	if *asJSON {
+		stdout.Write(append(js, '\n'))
+	} else {
+		fmt.Fprintln(stdout, md)
+	}
+	if !clean {
 		return Findings
 	}
 	return OK
