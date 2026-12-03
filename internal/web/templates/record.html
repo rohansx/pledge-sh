@@ -1,0 +1,23 @@
+{{template "head" .}}
+<h1>Pledge record</h1>
+<p class="mono">{{.Rec.ID}}</p>
+<p class="{{if .Valid}}note{{else}}err{{end}}">{{.Verdict}}</p>
+<div class="scroll"><table>
+<tr><th>Repository</th><td>{{.Rec.Repo}}</td></tr>
+<tr><th>Endpoint</th><td>{{.Rec.Endpoint.Stack}} {{.Rec.Endpoint.Version}} {{.Rec.Endpoint.TLSLibrary}} · <code>{{.Rec.Endpoint.File}}:{{.Rec.Endpoint.Line}}</code></td></tr>
+<tr><th>Finding</th><td><code>{{.Rec.Finding}}</code> · status {{.Rec.Status}}</td></tr>
+<tr><th>Policy</th><td>profile {{.Rec.Policy.Profile}}, baseline {{.Rec.Policy.Baseline}}</td></tr>
+<tr><th>Commits</th><td><code>{{.Rec.CommitBefore}}</code> → <code>{{.Rec.CommitAfter}}</code></td></tr>
+<tr><th>Recipe</th><td><code>{{.Rec.Recipe}}</code></td></tr>
+<tr><th>Image</th><td><code>{{.Rec.ImageDigest}}</code></td></tr>
+<tr><th>Transcripts SHA-256</th><td><code>{{.Rec.TranscriptsSHA256}}</code></td></tr>
+<tr><th>Created</th><td>{{.Rec.CreatedAt}}</td></tr>
+{{with .Rec.Signature}}<tr><th>Signature</th><td>{{.Alg}}, key <code>{{.KeyID}}</code> (<a href="/keys">public key</a>)</td></tr>{{end}}
+</table></div>
+<h2>Tests</h2>
+<div class="scroll"><table><tr><th>Test</th><th>What it checks</th><th>Before</th><th>After</th><th>Result</th></tr>
+{{range .Rec.Tests}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td><code>{{.Before}}</code></td><td><code>{{.After}}</code></td>
+<td>{{if .Skipped}}<span class="pill skipped">skipped</span>{{else if .Pass}}<span class="pill pass">pass</span>{{else}}<span class="pill fail">fail</span>{{end}}</td></tr>{{end}}
+</table></div>
+<p><a href="/records/{{.Rec.ID}}.json">Download the signed JSON</a></p>
+{{template "foot" .}}

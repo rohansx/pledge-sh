@@ -1,0 +1,13 @@
+{{template "head" .}}
+<h1>Policy</h1>
+<p class="muted"><a href="/repos/{{.Repo.FullName}}">{{.Repo.FullName}}</a>{{if .FromFile}} · nothing is saved here yet, so the repository's own <code>.pledge/policy.yaml</code> applies, or the default below.{{else}} · the policy saved here overrides the repository's file.{{end}}</p>
+{{if .Error}}<p class="err">Not saved. {{.Error}}</p>{{end}}
+<form method="post" action="/repos/{{.Repo.FullName}}/policy">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<p><textarea name="yaml" spellcheck="false" aria-label="Policy YAML">{{.YAML}}</textarea></p>
+<p><button class="primary">Save and re-judge findings</button></p>
+</form>
+<h2>History</h2>
+{{if .History}}<div class="scroll"><table><tr><th>Version</th><th>Saved</th><th>By</th></tr>
+{{range .History}}<tr><td>{{.Version}}</td><td>{{ago .At}}</td><td>{{.Author}}</td></tr>{{end}}</table></div>{{else}}<p class="card">No versions saved here.</p>{{end}}
+{{template "foot" .}}

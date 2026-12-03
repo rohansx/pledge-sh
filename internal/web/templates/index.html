@@ -1,0 +1,15 @@
+{{template "head" .}}
+<h1>Repositories</h1>
+<p class="muted">Where each endpoint stands against its policy.</p>
+<div class="tiles">
+<div class="card tile"><b>{{.Total.Ready}}</b>ready</div>
+<div class="card tile"><b>{{.Total.Pending}}</b>pending</div>
+<div class="card tile"><b>{{.Total.Blocked}}</b>blocked</div>
+<div class="card tile"><b>{{.Total.Unverified}}</b>unverified</div>
+<div class="card tile"><b>{{.Total.Recorded}}</b>recorded</div>
+</div>
+{{if .Rows}}<div class="scroll"><table>
+<tr><th>Repository</th><th>Endpoints</th><th>Ready</th><th>Pending</th><th>Blocked</th><th>Last scan</th></tr>
+{{range .Rows}}<tr><td><a href="/repos/{{.Repo.FullName}}">{{.Repo.FullName}}</a></td><td>{{.Total}}</td><td>{{.Counts.Ready}}</td><td>{{.Counts.Pending}}</td><td>{{.Counts.Blocked}}</td><td class="muted">{{ago .Repo.ScannedAt}}</td></tr>{{end}}
+</table></div>{{else}}<p class="card">No repositories yet. Install the GitHub App on a repository and it appears here after its first scan.</p>{{end}}
+{{template "foot" .}}

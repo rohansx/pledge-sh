@@ -1,0 +1,10 @@
+{{template "head" .}}
+<h1>Sign in</h1>
+{{if .Disabled}}<p class="err">No operator token is set on this server. Set PLEDGE_ADMIN_TOKEN and restart.</p>{{end}}
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+<form method="post" action="/login" class="card">
+<p><label for="token">Operator token</label></p>
+<p><input id="token" type="password" name="token" autocomplete="current-password" autofocus></p>
+<p><button class="primary">Sign in</button></p>
+</form>
+{{template "foot" .}}

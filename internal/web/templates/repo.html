@@ -1,0 +1,43 @@
+{{template "head" .}}
+<h1>{{.Repo.FullName}}</h1>
+<p class="muted">Branch {{.Repo.DefaultBranch}}{{if .Repo.Head}} at <code>{{slice .Repo.Head 0 8}}</code>{{end}} · last scan {{ago .Repo.ScannedAt}}</p>
+{{if .Notice}}<p class="note">{{if eq .Notice "scan-queued"}}Scan queued.{{else if eq .Notice "fix-queued"}}Fix queued. A pull request or an issue follows.{{else if eq .Notice "policy-saved"}}Policy saved. Findings were judged again.{{else}}Saved.{{end}}</p>{{end}}
+<div class="tiles">
+<div class="card tile"><b>{{.Counts.Ready}}</b>ready</div>
+<div class="card tile"><b>{{.Counts.Pending}}</b>pending</div>
+<div class="card tile"><b>{{.Counts.Blocked}}</b>blocked</div>
+<div class="card tile"><b>{{.Counts.Unverified}}</b>unverified</div>
+</div>
+<div class="row">
+<form class="inline" method="post" action="/repos/{{.Repo.FullName}}/scan"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Scan now</button></form>
+<a class="btn" href="/repos/{{.Repo.FullName}}/policy">Edit policy</a>
+<form class="inline" method="post" action="/repos/{{.Repo.FullName}}/autofix"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="{{if .Repo.AutoFix}}0{{else}}1{{end}}"><button>{{if .Repo.AutoFix}}Stop opening pull requests automatically{{else}}Open pull requests automatically{{end}}</button></form>
+<a class="btn" href="/repos/{{.Repo.FullName}}/export/evidence">Evidence (.zip)</a>
+<a class="btn" href="/repos/{{.Repo.FullName}}/export/cyclonedx">CycloneDX</a>
+<a class="btn" href="/repos/{{.Repo.FullName}}/export/sarif">SARIF</a>
+<a class="btn" href="/repos/{{.Repo.FullName}}/export/csv">CSV</a>
+</div>
+<h2>Endpoints</h2>
+{{if .Items}}<div class="scroll"><table>
+<tr><th>Status</th><th>Finding</th><th>Where</th><th>Detail</th><th>Action</th></tr>
+{{$r := .Repo}}{{$csrf := .CSRF}}
+{{range .Items}}<tr>
+<td><span class="pill {{.Finding.Status}}">{{.Finding.Status}}</span></td>
+<td><code>{{.Finding.Code}}</code><br><span class="muted">{{.Finding.Endpoint.Stack}}</span></td>
+<td><code>{{where .Finding.Endpoint}}</code></td>
+<td>{{.Finding.Message}}{{if .Finding.Blocker}}<br><span class="muted">{{.Finding.Blocker}}</span>{{end}}</td>
+<td>{{if .PRURL}}<a href="{{.PRURL}}">Pull request {{.PR}}</a> <span class="pill {{.PRState}}">{{.PRState}}</span><br>{{end}}
+{{if .RecordID}}<a href="/records/{{.RecordID}}">Record</a><br>{{end}}
+{{if eq (print .Finding.Status) "fixable"}}{{if ne .PRState "open"}}<form class="inline" method="post" action="/repos/{{$r.FullName}}/fix"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="endpoint" value="{{.Finding.Endpoint.ID}}"><button class="primary">Fix</button></form>{{end}}{{end}}</td>
+</tr>{{end}}
+</table></div>{{else}}<p class="card">No endpoints found yet.</p>{{end}}
+<h2>Recent jobs</h2>
+{{if .Jobs}}<div class="scroll"><table>
+<tr><th>Job</th><th>Kind</th><th>State</th><th>Steps</th><th>Result</th></tr>
+{{range .Jobs}}<tr><td>{{.ID}}</td><td>{{.Kind}}</td><td><span class="pill {{.State}}">{{.State}}</span></td>
+<td class="muted">{{range $i, $t := .Transitions}}{{if $i}} → {{end}}{{$t.State}}{{end}}</td>
+<td>{{with .Transitions}}{{(index . (len (slice . 1))).Note}}{{end}}</td></tr>{{end}}
+</table></div>{{else}}<p class="card">No jobs yet.</p>{{end}}
+<h2>Usage this month</h2>
+<p class="card">{{.Usage.Scans}} scans · {{.Usage.Fixes}} fix jobs · {{.Usage.SandboxSeconds}} sandbox seconds · {{.Usage.ModelIn}} model input tokens · {{.Usage.ModelOut}} model output tokens</p>
+{{template "foot" .}}
