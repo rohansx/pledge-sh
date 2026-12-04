@@ -403,5 +403,35 @@ func findSite(r *repo.Repo, id string) (*tree, *site, error) {
 			return t, s, nil
 		}
 	}
+	// An endpoint without a group list is "the TLS servers of this file".
+	// Once the recipe has given those servers a list, that endpoint is gone
+	// from a fresh scan; the same servers are then found through the
+	// directive that now governs the first of them.
+	for _, rel := range t.order {
+		if finding.MakeID("nginx", rel, "servers") != id {
+			continue
+		}
+		f := t.files[rel]
+		var found *site
+		f.cfg.Walk(func(d *Directive) {
+			if found != nil || !isTLSServer(t, f, d) {
+				return
+			}
+			cur, ok := t.effective(f, d, "ssl_ecdh_curve", map[string]bool{})
+			if !ok {
+				return
+			}
+			for _, s := range sites {
+				if s.curve == cur.d {
+					found = s
+				}
+			}
+		})
+		if found != nil {
+			s := *found
+			s.ep.ID = id
+			return t, &s, nil
+		}
+	}
 	return nil, nil, fmt.Errorf("nginx: endpoint %s no longer exists in the working copy", id)
 }

@@ -123,6 +123,11 @@ func insertionPoint(s *source, after ...string) (offset int, prefix, indent stri
 }
 
 func readVersion(ep finding.Endpoint, fc stack.FixContext) (version, source string) {
+	if rel := ep.Attrs["host_release"]; rel != "" && ep.StackVersion != "" {
+		// The file names the release it is installed on. The test container
+		// runs a newer sshd, which cannot speak for that host.
+		return ep.StackVersion, "what " + rel + " ships; the file's path names that release as its target"
+	}
 	if fc.Live.StackVersion != "" {
 		return fc.Live.StackVersion, "read from the running test container"
 	}

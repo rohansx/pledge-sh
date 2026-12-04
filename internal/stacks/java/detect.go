@@ -320,9 +320,19 @@ func isJavaDockerfile(df *image.Dockerfile) bool {
 	return false
 }
 
+var jdkNameRE = regexp.MustCompile(`^java(\d+)(?:[-:@]|$)`)
+
 // jdkMajor reads the JDK major version from an image reference.
 func jdkMajor(ref string) int {
-	_, tag, ok := strings.Cut(ref[strings.LastIndex(ref, "/")+1:], ":")
+	last := ref[strings.LastIndex(ref, "/")+1:]
+	// Distroless images carry the version in the name, not the tag, and are
+	// usually pinned by digest: gcr.io/distroless/java17-debian11@sha256:...
+	if m := jdkNameRE.FindStringSubmatch(last); m != nil && strings.Contains(ref, "distroless/") {
+		if n, _ := strconv.Atoi(m[1]); n >= 7 && n < 100 {
+			return n
+		}
+	}
+	_, tag, ok := strings.Cut(last, ":")
 	if !ok {
 		return 0
 	}

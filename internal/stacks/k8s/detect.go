@@ -210,6 +210,7 @@ func scanFile(rel string, data []byte) (sites []*site, images []imageRef) {
 	if err != nil {
 		return nil, nil
 	}
+	claimed := map[*yaml.Node]bool{} // mappings already reported as an endpoint
 	values := 0
 	var object func(obj *yaml.Node)
 	object = func(obj *yaml.Node) {
@@ -230,6 +231,7 @@ func scanFile(rel string, data []byte) (sites []*site, images []imageRef) {
 				return
 			}
 			if hasKey(cfg, "ssl-ecdh-curve") || hasKey(cfg, "ssl-protocols") || controllerConfigMaps[name] {
+				claimed[cfg] = true
 				sites = append(sites, nginxSite(doc, rel, KindConfigMap, "configmap/"+id, name, cfg, dk.Line))
 			}
 		case strings.HasPrefix(api, "gateway.envoyproxy.io/"):
@@ -281,7 +283,19 @@ func scanFile(rel string, data []byte) (sites []*site, images []imageRef) {
 						s.image = &imageRef{rel, tv.Line, "controller.image.tag " + tag, m[1]}
 					}
 				}
+				claimed[cfg] = true
 				sites = append(sites, s)
+			}
+			// The same keys anywhere else in a values file: charts pass them
+			// to the controller's ConfigMap from other places, such as
+			// controller.config.entries (the F5 NGINX Ingress Controller
+			// chart) or directly under a key of the chart's own. The key
+			// ssl-ecdh-curve exists only in these controllers' ConfigMaps.
+			if !claimed[n] && hasKey(n, "ssl-ecdh-curve") {
+				claimed[n] = true
+				k, _ := mapGet(n, "ssl-ecdh-curve")
+				sites = append(sites, nginxSite(doc, rel, KindHelmValues, fmt.Sprintf("values/%d", values), "ingress controller settings", n, k.Line))
+				values++
 			}
 		})
 	}

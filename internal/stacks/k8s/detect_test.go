@@ -340,3 +340,35 @@ func TestIDsStableAcrossEdits(t *testing.T) {
 		}
 	}
 }
+
+// Charts hand ssl-ecdh-curve to the controller's ConfigMap from places other
+// than controller.config: directly under a key of their own
+// (egovernments/DIGIT-DevOps) or under controller.config.entries, the F5
+// controller's chart (gematik/zeta-guard-helm). Both used to go unseen.
+func TestDetectValuesOutsideControllerConfig(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"environments/demo.yaml": "ingress-nginx:\n  cert-issuer: letsencrypt-prod\n  ssl-protocols: \"TLSv1.2 TLSv1.3\"\n  ssl-ecdh-curve: \"X25519:prime256v1:secp384r1\"\n  replicas: 1\n",
+		"chart/values.yaml":      "nginx-ingress:\n  controller:\n    config:\n      entries:\n        ssl-protocols: \"TLSv1.2 TLSv1.3\"\n        ssl-ecdh-curve: \"prime256v1:secp384r1\"\n",
+		"chart/values-std.yaml":  "controller:\n  config:\n    ssl-ecdh-curve: \"X25519\"\n",
+	})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]finding.Endpoint{}
+	for _, e := range eps {
+		if _, dup := got[e.File]; dup {
+			t.Fatalf("%s reported twice: %+v", e.File, eps)
+		}
+		got[e.File] = e
+	}
+	for file, line := range map[string]int{"environments/demo.yaml": 4, "chart/values.yaml": 6, "chart/values-std.yaml": 2} {
+		e, ok := got[file]
+		if !ok || !e.GroupsSet || !e.TLS13 || e.Attrs["kind"] != KindHelmValues {
+			t.Fatalf("%s: %+v", file, e)
+		}
+		if file != "chart/values-std.yaml" && e.Line != line {
+			t.Errorf("%s: line %d, want %d", file, e.Line, line)
+		}
+	}
+}

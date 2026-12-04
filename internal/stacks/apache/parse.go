@@ -5,6 +5,7 @@ package apache
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -22,6 +23,60 @@ type Directive struct {
 	Section  bool
 	Block    []*Directive
 	Parent   *Directive
+	// Alt lists the template conditionals the directive sits in, outermost
+	// first. Two directives in different arms of one conditional are
+	// alternatives: a rendered file holds one of them, never both.
+	Alt []AltArm
+}
+
+// AltArm is one arm of a template conditional ({% if %} / {% elif %} / {% else %}).
+type AltArm struct {
+	ID   int    // which conditional, unique within the file
+	Arm  int    // 0 for the if arm, counting up
+	Cond string // the arm's condition as written; "else of <if condition>" for an else arm
+	Line int
+}
+
+// Exclusive reports whether a and b sit in different arms of the same
+// template conditional.
+func Exclusive(a, b *Directive) bool {
+	for _, x := range a.Alt {
+		for _, y := range b.Alt {
+			if x.ID == y.ID && x.Arm != y.Arm {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var jinjaStmt = regexp.MustCompile(`\{%[-+]?\s*(\w+)\s*(.*?)\s*[-+]?%\}`)
+
+// trackAlts follows the Jinja conditionals opened and closed on one line.
+func trackAlts(alts []AltArm, n *int, text string, line int) []AltArm {
+	for _, m := range jinjaStmt.FindAllStringSubmatch(text, -1) {
+		switch m[1] {
+		case "if":
+			*n++
+			alts = append(alts[:len(alts):len(alts)], AltArm{ID: *n, Cond: "if " + m[2], Line: line})
+		case "elif", "else":
+			if len(alts) == 0 {
+				continue
+			}
+			top := alts[len(alts)-1]
+			cond := "elif " + m[2]
+			if m[1] == "else" {
+				first := strings.TrimPrefix(strings.TrimPrefix(top.Cond, "else of "), "elif ")
+				cond = "else of " + first
+			}
+			alts = append(alts[:len(alts)-1:len(alts)-1], AltArm{ID: top.ID, Arm: top.Arm + 1, Cond: cond, Line: line})
+		case "endif":
+			if len(alts) > 0 {
+				alts = alts[: len(alts)-1 : len(alts)-1]
+			}
+		}
+	}
+	return alts
 }
 
 // Config is a parsed file.
@@ -77,6 +132,8 @@ func Parse(data []byte) (*Config, error) {
 		}
 	}
 	pos, line := 0, 1
+	var alts []AltArm
+	nAlt := 0
 	for pos < len(data) {
 		// A logical line ends at the first newline not preceded by a backslash.
 		end := pos
@@ -96,6 +153,9 @@ func Parse(data []byte) (*Config, error) {
 		case len(rest) == 0 || rest[0] == '#':
 			continue
 		case hasPrefix(rest, "{%") || hasPrefix(rest, "{#") || (hasPrefix(rest, "<%") && !hasPrefix(rest, "<%=")):
+			if hasPrefix(rest, "{%") {
+				alts = trackAlts(alts, &nAlt, string(rest), startLine)
+			}
 			continue // a template statement or comment
 		case hasPrefix(rest, "</"):
 			name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(string(rest[2:])), ">"))
@@ -105,7 +165,7 @@ func Parse(data []byte) (*Config, error) {
 			stack = stack[:len(stack)-1]
 			continue
 		}
-		d := &Directive{Start: p, Line: startLine, LineEnd: end}
+		d := &Directive{Start: p, Line: startLine, LineEnd: end, Alt: alts}
 		stop := end
 		if rest[0] == '<' && !hasPrefix(rest, "<%") {
 			d.Section = true

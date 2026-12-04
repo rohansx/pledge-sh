@@ -105,3 +105,19 @@ func TestParseErrors(t *testing.T) {
 		}
 	}
 }
+
+// A Jinja macro call on a line of its own is not a directive without a
+// semicolon; it used to make the whole file unreadable (frappe/bench).
+func TestParseStandaloneExpression(t *testing.T) {
+	cfg, err := Parse([]byte("{{ upstreams(sites) }}\nserver {\n    listen {{ port }} ssl;\n    {{ extra_locations() }}\n    {{ key }} {{ value }};\n}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Dirs) != 1 || cfg.Dirs[0].Name != "server" || cfg.Dirs[0].Line != 2 {
+		t.Fatalf("%+v", cfg.Dirs)
+	}
+	inner := cfg.Dirs[0].Block
+	if len(inner) != 2 || inner[0].Name != "listen" || inner[1].Name != "{{ key }}" || inner[1].Line != 5 {
+		t.Fatalf("%+v", inner)
+	}
+}

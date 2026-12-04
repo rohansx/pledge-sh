@@ -10,6 +10,7 @@ import (
 	"github.com/pledge-dev/pledge/internal/policy"
 	"github.com/pledge-dev/pledge/internal/realrepo"
 	"github.com/pledge-dev/pledge/internal/repo"
+	"github.com/pledge-dev/pledge/internal/stack"
 )
 
 func writeTree(t *testing.T, files map[string]string) string {
@@ -142,5 +143,32 @@ func TestIDsStableAcrossEdits(t *testing.T) {
 	after, _ := Stack{}.Detect(repo.Open(writeTree(t, files)))
 	if before[0].ID != after[0].ID {
 		t.Fatal("endpoint ID changed when the file was edited")
+	}
+}
+
+// A server with no group list is one endpoint ("the TLS servers of this
+// file"). After the recipe adds the list, the test rig must still find it:
+// it used to fail with "no longer exists", so no such server could be fixed.
+func TestUnsetEndpointSurvivesItsOwnFix(t *testing.T) {
+	dir := writeTree(t, map[string]string{"site.conf": "server {\n    listen 443 ssl;\n    server_name shop.test;\n" +
+		"    ssl_certificate /etc/tls/tls.crt;\n    ssl_certificate_key /etc/tls/tls.key;\n}\n"})
+	r := repo.Open(dir)
+	eps, err := Stack{}.Detect(r)
+	if err != nil || len(eps) != 1 || eps[0].GroupsSet {
+		t.Fatalf("%v %+v", err, eps)
+	}
+	kx, _ := policy.ProfileKX(policy.Aligned)
+	if _, err := (Stack{}).Fix(r, eps[0], kx, stack.FixContext{}); err != nil {
+		t.Fatal(err)
+	}
+	_, s, err := findSite(r, eps[0].ID)
+	if err != nil {
+		t.Fatalf("the endpoint was lost by its own fix: %v", err)
+	}
+	if s.curve == nil || s.ep.ID != eps[0].ID || s.ep.GroupsRaw != "X25519MLKEM768/secp384r1" {
+		t.Fatalf("%+v", s.ep)
+	}
+	if _, err := (Stack{}).Rig(r, eps[0]); err != nil {
+		t.Fatal(err)
 	}
 }

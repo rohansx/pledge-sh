@@ -124,6 +124,9 @@ func (t *tree) effectiveText(s *site, rendered string) string {
 		}
 		// SSLCipherSuite may appear once per protocol family: carry them all.
 		for _, d := range siblings(r) {
+			if s.d != nil && Exclusive(d, s.d) {
+				continue // another arm of the template conditional
+			}
 			if !d.Section && d.Is(name) && !d.Templated() {
 				raw(r, d)
 			}
@@ -133,6 +136,9 @@ func (t *tree) effectiveText(s *site, rendered string) string {
 		for _, d := range siblings(ref{s.f, s.d}) {
 			if d.Section || !d.Is("SSLOpenSSLConfCmd") || len(d.Args) < 2 || !carriedCmds[strings.ToLower(d.Args[0])] {
 				continue
+			}
+			if Exclusive(d, s.d) {
+				continue // another arm of the template conditional
 			}
 			if d == s.d && rendered != "" {
 				sb.WriteString("    SSLOpenSSLConfCmd " + d.Args[0] + " " + rendered + "\n")

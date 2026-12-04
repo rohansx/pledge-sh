@@ -43,6 +43,10 @@ var (
 	templateRE = regexp.MustCompile(`\{\{|\{%|<%|\$\{|\$OUT|<<`)
 )
 
+// inlineJoinRE matches a whole directive written as one Jinja expression
+// that joins a keyword and a list variable.
+var inlineJoinRE = regexp.MustCompile(`^\{\{-?\s*'([A-Za-z]+) '\s*~\s*([A-Za-z_]\w*)\s*\|\s*join\(\s*['"],['"]\s*\)(?:\s+if\s+[A-Za-z_]\w*)?\s*-?\}\}$`)
+
 // Parse reads a whole file.
 func Parse(data []byte) *Config { return ParseRange(data, 0, len(data)) }
 
@@ -74,6 +78,18 @@ func ParseRange(data []byte, start, end int) *Config {
 			if text == "}" {
 				inTemplate = false
 			}
+			continue
+		}
+		if m := inlineJoinRE.FindStringSubmatch(trimmed); m != nil && keywordRE.MatchString(m[1]) {
+			// {{ 'KexAlgorithms ' ~ sshd_kex_algorithms | join(',') if sshd_kex_algorithms }}
+			// (konstruktoid/ansible-role-hardening) renders the same line as
+			// "KexAlgorithms {{ sshd_kex_algorithms | join(',') }}": read it as
+			// that directive, so the list is traced to where it is defined.
+			cfg.TemplateLogic = true
+			d := &Directive{Key: strings.ToLower(m[1]), Name: m[1], Value: "{{ " + m[2] + " | join(',') }}", Line: line,
+				Start: lineStart, End: lineStart + len(text), ValStart: lineStart + indent, ValEnd: lineStart + indent + len(trimmed),
+				Templated: true, Block: block}
+			cfg.Dirs = append(cfg.Dirs, d)
 			continue
 		}
 		if strings.HasPrefix(trimmed, "{%") || strings.HasPrefix(trimmed, "{#") || strings.HasPrefix(trimmed, "<%") || strings.HasPrefix(trimmed, "{{") {

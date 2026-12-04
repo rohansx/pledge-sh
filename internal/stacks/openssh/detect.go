@@ -307,15 +307,64 @@ func (u *unit) version() string {
 			return OpenSSHOfImage(st.Image)
 		}
 	}
-	return ""
+	v, _ := HostReleaseOfPath(u.root.rel)
+	return v
+}
+
+var (
+	ubuntuPathRE = regexp.MustCompile(`(?i)ubuntu[^/0-9]{0,12}(\d\d)[._](\d\d)`)
+	debianPathRE = regexp.MustCompile(`(?i)debian[^/0-9]{0,4}(\d\d?)(?:[^0-9]|$)`)
+	rhelPathRE   = regexp.MustCompile(`(?i)(?:rhel|centos|rocky|almalinux)[^/0-9]{0,4}(\d)(?:[^0-9]|$)`)
+)
+
+// HostReleaseOfPath reads the operating system release a configuration file
+// is written for from its path ("UbuntuServer_16.04LTS/templates/sshd_config")
+// and returns the OpenSSH that release ships. Hardening scripts and
+// per-release role directories name their target this way and have no
+// Dockerfile. No test container can stand in for such a host: a newer sshd
+// accepting an algorithm name says nothing about the old one, which refuses
+// to start on a name it does not know.
+func HostReleaseOfPath(rel string) (version, release string) {
+	if m := ubuntuPathRE.FindStringSubmatch(rel); m != nil {
+		tag := m[1] + "." + m[2]
+		v := map[string]string{"14.04": "6.6p1", "16.04": "7.2p2", "18.04": "7.6p1"}[tag]
+		if v == "" {
+			v = OpenSSHOfImage("ubuntu:" + tag)
+		}
+		if v != "" {
+			return v, "Ubuntu " + tag
+		}
+	}
+	if m := debianPathRE.FindStringSubmatch(rel); m != nil {
+		v := map[string]string{"8": "6.7p1", "9": "7.4p1", "10": "7.9p1"}[m[1]]
+		if v == "" {
+			v = OpenSSHOfImage("debian:" + m[1])
+		}
+		if v != "" {
+			return v, "Debian " + m[1]
+		}
+	}
+	if m := rhelPathRE.FindStringSubmatch(rel); m != nil {
+		if v := map[string]string{"6": "5.3p1", "7": "7.4p1", "8": "8.0p1", "9": "8.7p1"}[m[1]]; v != "" {
+			return v, "Enterprise Linux " + m[1]
+		}
+	}
+	return "", ""
 }
 
 func (u *unit) base(kind, aspect, name string) finding.Endpoint {
-	return finding.Endpoint{
+	ep := finding.Endpoint{
 		ID:    finding.MakeID("openssh", u.root.rel, u.root.embedded+"\x00"+aspect),
 		Layer: "ssh", Stack: "openssh", StackVersion: u.version(), Direction: finding.Inbound,
 		File: u.root.rel, Line: 1, Name: name, Attrs: u.attrs(kind),
 	}
+	if _, release := HostReleaseOfPath(u.root.rel); u.df == nil && release != "" {
+		if ep.Attrs == nil {
+			ep.Attrs = map[string]string{}
+		}
+		ep.Attrs["host_release"] = release
+	}
+	return ep
 }
 
 func src(role, file string, d *Directive) finding.Source {

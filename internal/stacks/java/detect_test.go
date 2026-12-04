@@ -156,3 +156,20 @@ class Tls {
 		t.Errorf("want no rig: %v", err)
 	}
 }
+
+// Distroless images name the JDK in the image name and are pinned by digest
+// (corona-warn-app/cwa-server); the version used to go unread, so Java 17
+// was not known to lack ML-KEM.
+func TestJDKMajorOfImage(t *testing.T) {
+	for ref, want := range map[string]int{
+		"gcr.io/distroless/java17-debian11@sha256:135cf054951c23d8d78b3a7d8c8438f22ca1c15830901d976cb9bf728717334c": 17,
+		"gcr.io/distroless/java21-debian12:nonroot":                                                                 21,
+		"gcr.io/distroless/java-base-debian12":                                                                      0,
+		"eclipse-temurin:21-jre":                                                                                    21,
+		"example.test/team/java8tools:latest":                                                                       0,
+	} {
+		if got := jdkMajor(ref); got != want {
+			t.Errorf("%s: %d, want %d", ref, got, want)
+		}
+	}
+}

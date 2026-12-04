@@ -194,3 +194,73 @@ func TestParseVersion(t *testing.T) {
 		t.Fatalf("%+v", lf)
 	}
 }
+
+// Two arms of a Jinja conditional are alternatives, not a sequence where the
+// last list wins (open-contracting/deploy). The arm that lists the hybrid in
+// the same tier as classical curves is an endpoint of its own and is fixed;
+// the arm its author left classical for hosts with an older OpenSSL is
+// reported and left alone, because a hybrid group there stops httpd.
+func TestTemplateArmsAreAlternatives(t *testing.T) {
+	const conf = "<IfModule ssl_module>\n" +
+		"{%- if grains.osmajorrelease|int >= 26 %}\n" +
+		"    SSLProtocol -all +TLSv1.2 +TLSv1.3\n" +
+		"    SSLOpenSSLConfCmd Curves X25519MLKEM768:X25519:prime256v1:secp384r1\n" +
+		"{%- else %}\n" +
+		"    SSLProtocol -all +TLSv1.2 +TLSv1.3\n" +
+		"    SSLOpenSSLConfCmd Curves X25519:prime256v1:secp384r1\n" +
+		"{%- endif %}\n" +
+		"    SSLSessionTickets off\n" +
+		"</IfModule>\n"
+	dir := writeTree(t, map[string]string{"conf/tls.conf": conf})
+	r := repo.Open(dir)
+	eps, err := Stack{}.Detect(r)
+	if err != nil || len(eps) != 2 {
+		t.Fatalf("want one endpoint per arm, got %v %+v", err, eps)
+	}
+	newer, older := eps[0], eps[1]
+	if newer.Line != 4 || older.Line != 7 || newer.ID == older.ID {
+		t.Fatalf("%+v", eps)
+	}
+	if f := finding.Classify(newer, kxFor(t, policy.Aligned)); f.Code != finding.FallbackTrap {
+		t.Fatalf("newer arm: %s", f.Code)
+	}
+	// The test server for one arm must not carry the other arm's list.
+	_, s, err := findSite(r, newer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := scan(r)
+	if txt := tree.effectiveText(s, ""); strings.Count(txt, "Curves") != 1 || !strings.Contains(txt, "X25519MLKEM768:X25519") || strings.Count(txt, "SSLProtocol") != 1 {
+		t.Fatalf("effective text of the newer arm:\n%s", txt)
+	}
+
+	var bl *stack.Blocked
+	if _, err := (Stack{}).Fix(r, older, kxFor(t, policy.Aligned), stack.FixContext{}); !errors.As(err, &bl) ||
+		!strings.Contains(bl.Reason, "else of if grains.osmajorrelease|int >= 26") {
+		t.Fatalf("older arm: want a blocker naming the condition, got %v", err)
+	}
+	if read(t, dir, "conf/tls.conf") != conf {
+		t.Fatal("the blocked arm was edited")
+	}
+	if _, err := (Stack{}).Fix(r, newer, kxFor(t, policy.Aligned), stack.FixContext{}); err != nil {
+		t.Fatal(err)
+	}
+	got := read(t, dir, "conf/tls.conf")
+	if !strings.Contains(got, "Curves X25519MLKEM768/secp384r1\n{%- else %}") || !strings.Contains(got, "Curves X25519:prime256v1:secp384r1\n{%- endif %}") {
+		t.Fatalf("only the newer arm may change:\n%s", got)
+	}
+	// Both endpoints keep their identity after the edit.
+	after, _ := Stack{}.Detect(r)
+	if len(after) != 2 || after[0].ID != newer.ID || after[1].ID != older.ID {
+		t.Fatalf("%+v", after)
+	}
+}
+
+// A list that a later list in the same arm overrides is not an alternative.
+func TestSameArmListsStayOneEndpoint(t *testing.T) {
+	dir := writeTree(t, map[string]string{"tls.conf": "{% if tls %}\nSSLOpenSSLConfCmd Curves X25519\nSSLOpenSSLConfCmd Curves secp384r1\n{% endif %}\n"})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil || len(eps) != 1 || eps[0].Line != 3 {
+		t.Fatalf("%v %+v", err, eps)
+	}
+}

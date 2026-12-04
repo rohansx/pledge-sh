@@ -2,6 +2,7 @@ package apache
 
 import (
 	"fmt"
+	"github.com/pledge-dev/pledge/internal/probe"
 	"path"
 	"regexp"
 	"sort"
@@ -322,6 +323,31 @@ type site struct {
 	scopes []scope    // TLS scopes this endpoint governs
 	protos []ref      // SSLProtocol directives in force for those scopes
 	df     *image.Dockerfile
+	// gated is set when the list sits in one arm of a template conditional
+	// and another arm of the same conditional already lists a hybrid: the
+	// author left this arm classical for the hosts the condition selects.
+	gated string
+}
+
+// armOf describes the arm of the conditional that separates a from b.
+func armOf(a, b *Directive) (AltArm, AltArm) {
+	for _, x := range a.Alt {
+		for _, y := range b.Alt {
+			if x.ID == y.ID && x.Arm != y.Arm {
+				return x, y
+			}
+		}
+	}
+	return AltArm{}, AltArm{}
+}
+
+func listsHybrid(ep finding.Endpoint) bool {
+	for _, g := range ep.Groups {
+		if pg, ok := probe.ParseGroup(g); ok && pg.IsPostQuantum() {
+			return true
+		}
+	}
+	return false
 }
 
 func scan(r *repo.Repo) (*tree, []*site) {
@@ -341,15 +367,42 @@ func scan(r *repo.Repo) (*tree, []*site) {
 		}
 	}
 	var sites []*site
+	var armSets [][]*site
 	for _, rel := range t.order {
 		f := t.files[rel]
 		// One endpoint per file for its server configuration, whether or not a
 		// group list is set there: its identity survives the fix that sets it.
 		serverID := finding.MakeID("apache", rel, "server")
-		if g, ok := last(t.flatten(f, f.cfg.Dirs, false, nil), groupCmd); ok {
+		flat := t.flatten(f, f.cfg.Dirs, false, nil)
+		if g, ok := last(flat, groupCmd); ok {
 			s := &site{f: f, kind: kindServer, d: g.d, scopes: governed[g.d]}
 			s.ep = finding.Endpoint{ID: serverID, File: rel, Line: g.d.Line}
 			sites = append(sites, s)
+			// Lists in other arms of a template conditional are not overridden
+			// by the last one: each arm is what some rendered file contains.
+			arms := []*site{s}
+			for i := len(flat) - 1; i >= 0; i-- {
+				d := flat[i].d
+				if !groupCmd(d) || d == g.d {
+					continue
+				}
+				alt := true
+				for _, a := range arms {
+					if !Exclusive(d, a.d) {
+						alt = false // same arm as a later list, which wins
+					}
+				}
+				if !alt {
+					continue
+				}
+				as := &site{f: f, kind: kindServer, d: d, scopes: governed[g.d]}
+				as.ep = finding.Endpoint{ID: finding.MakeID("apache", rel, fmt.Sprintf("server-arm#%d", len(arms)-1)), File: rel, Line: d.Line}
+				sites = append(sites, as)
+				arms = append(arms, as)
+			}
+			if len(arms) > 1 {
+				armSets = append(armSets, arms)
+			}
 		} else if len(unset[rel]) > 0 {
 			sc := unset[rel][0]
 			line := 1
@@ -384,6 +437,22 @@ func scan(r *repo.Repo) (*tree, []*site) {
 	}
 	for _, s := range sites {
 		t.fill(s, dfs)
+	}
+	for _, arms := range armSets {
+		for _, s := range arms {
+			if s.ep.Templated || listsHybrid(s.ep) {
+				continue
+			}
+			for _, o := range arms {
+				if o == s || !listsHybrid(o.ep) {
+					continue
+				}
+				mine, theirs := armOf(s.d, o.d)
+				s.gated = fmt.Sprintf("This list is in one arm of a template conditional (`%s`, line %d), and another arm of the same conditional (`%s`, line %d) already lists the hybrid. "+
+					"A rendered file holds one arm or the other, so this arm was left classical on purpose for the hosts its condition selects, typically hosts whose OpenSSL has no ML-KEM, where a hybrid group stops httpd. "+
+					"Nothing in the repository says those hosts can take the hybrid, so the list is left as it is.", mine.Cond, s.d.Line, theirs.Cond, o.d.Line)
+			}
+		}
 	}
 	sort.SliceStable(sites, func(i, j int) bool {
 		if sites[i].ep.File != sites[j].ep.File {

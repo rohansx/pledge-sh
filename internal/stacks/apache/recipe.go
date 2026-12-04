@@ -54,6 +54,9 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		return nil, &stack.Unresolved{File: s.ep.File, Line: s.ep.Line, Expr: s.ep.GroupsRaw,
 			Reason: "the group list comes from a template variable"}
 	}
+	if s.gated != "" {
+		return nil, &stack.Blocked{Reason: s.gated, Tried: []string{"looked for another arm of the same template conditional that already lists the hybrid"}}
+	}
 	ch := &stack.Change{}
 	c := &change{edits: map[string]*edits{}}
 	groups := stack.OpenSSLGroups(kx)

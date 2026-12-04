@@ -169,6 +169,29 @@ func (p *parser) copyThrough(sb *strings.Builder, closer string) {
 	p.pos += len(chunk)
 }
 
+// skipExprLine skips a template expression that stands alone on its line,
+// such as a Jinja macro call: it renders to directives this parser cannot
+// see, and it is not a directive missing its semicolon.
+func (p *parser) skipExprLine() bool {
+	rest := p.data[p.pos:]
+	if !hasPrefix(rest, "{{") {
+		return false
+	}
+	end := strings.Index(string(rest), "}}")
+	if end < 0 {
+		return false
+	}
+	end += 2
+	for i := end; i < len(rest) && rest[i] != '\n'; i++ {
+		if rest[i] != ' ' && rest[i] != '\t' && rest[i] != '\r' {
+			return false
+		}
+	}
+	p.line += strings.Count(string(rest[:end]), "\n")
+	p.pos += end
+	return true
+}
+
 func (p *parser) block(parent *Directive, nested bool) ([]*Directive, error) {
 	var out []*Directive
 	for {
@@ -187,6 +210,9 @@ func (p *parser) block(parent *Directive, nested bool) ([]*Directive, error) {
 		}
 		if p.data[p.pos] == ';' {
 			p.pos++
+			continue
+		}
+		if p.skipExprLine() {
 			continue
 		}
 		d := &Directive{Start: p.pos, Line: p.line, Parent: parent}

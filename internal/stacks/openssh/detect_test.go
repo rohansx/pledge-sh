@@ -1,6 +1,8 @@
 package openssh
 
 import (
+	"errors"
+	"github.com/pledge-dev/pledge/internal/stack"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -350,4 +352,73 @@ func TestClassifyVersions(t *testing.T) {
 	if f := code(ready, policy.Default()); f.Code != finding.SSHReady || f.Status != finding.StatusReady {
 		t.Errorf("%+v", f)
 	}
+}
+
+// A hardening script keeps one sshd_config per release it supports
+// (Jsitech/JShielder) and has no Dockerfile. OpenSSH 7.2 refuses to start on
+// a KexAlgorithms name it does not know, so the right outcome is a blocker,
+// whatever a newer sshd in a test container accepts.
+func TestHostReleaseFromPath(t *testing.T) {
+	for rel, want := range map[string]string{
+		"UbuntuServer_16.04LTS/templates/sshd_config": "7.2p2",
+		"UbuntuServer_18.04LTS/templates/sshd_config": "7.6p1",
+		"roles/ssh/files/ubuntu-24.04/sshd_config":    "9.6p1",
+		"debian12/sshd_config":                        "9.2p1",
+		"centos7/etc/ssh/sshd_config":                 "7.4p1",
+		"etc/ssh/sshd_config":                         "",
+		"ubuntu/sshd_config":                          "",
+	} {
+		if got, _ := HostReleaseOfPath(rel); got != want {
+			t.Errorf("%s: OpenSSH %q, want %q", rel, got, want)
+		}
+	}
+	dir := writeTree(t, map[string]string{"UbuntuServer_16.04LTS/templates/sshd_config": "Port 22\nKexAlgorithms curve25519-sha256@libssh.org,ecdh-sha2-nistp256\n"})
+	r := repo.Open(dir)
+	eps, err := Stack{}.Detect(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kex *finding.Endpoint
+	for i := range eps {
+		if eps[i].Attrs["kind"] == KindKex {
+			kex = &eps[i]
+		}
+	}
+	if kex == nil || kex.StackVersion != "7.2p2" || kex.Attrs["host_release"] != "Ubuntu 16.04" {
+		t.Fatalf("%+v", eps)
+	}
+	if f := Classify(*kex, policy.Default(), policy.KX{}); f.Code != finding.SSHTooOld {
+		t.Fatalf("classified %s", f.Code)
+	}
+	// The test container runs OpenSSH 10: it must not overrule the path.
+	_, err = (Stack{}).Fix(r, *kex, policy.KX{}, stack.FixContext{Policy: policy.Default(), Live: stack.LiveFacts{StackVersion: "10.2p1"}})
+	var bl *stack.Blocked
+	if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "Ubuntu 16.04") {
+		t.Fatalf("want a blocker naming the release, got %v", err)
+	}
+}
+
+// A directive written as one Jinja expression that joins the keyword and a
+// list variable is traced like "Keyword {{ list | join(',') }}".
+func TestInlineJoinExpressionIsADirective(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"templates/etc/ssh/sshd_config.j2": "Port 22\n{% if not crypto_policies %}\n{{ 'Ciphers ' ~ sshd_ciphers | join(',') if sshd_ciphers }}\n" +
+			"{{ 'KexAlgorithms ' ~ sshd_kex_algorithms | join(',') if sshd_kex_algorithms }}\n{% endif %}\n{{ 'yes' if x else 'no' }}\n",
+		"defaults/main.yml": "---\nsshd_kex_algorithms:\n  - \"mlkem768x25519-sha256\"\n  - \"curve25519-sha256\"\n",
+	})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range eps {
+		if e.Attrs["kind"] != KindKex {
+			continue
+		}
+		if e.Templated || e.File != "defaults/main.yml" || e.Line != 2 || e.Attrs["via"] != "ansible-list" ||
+			!reflect.DeepEqual(e.Groups, []string{"mlkem768x25519-sha256", "curve25519-sha256"}) {
+			t.Fatalf("%+v", e)
+		}
+		return
+	}
+	t.Fatalf("no key exchange endpoint: %+v", eps)
 }
