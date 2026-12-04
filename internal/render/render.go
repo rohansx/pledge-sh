@@ -9,6 +9,7 @@ import (
 
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/fix"
+	"github.com/pledge-dev/pledge/internal/harness"
 	"github.com/pledge-dev/pledge/internal/record"
 )
 
@@ -116,9 +117,11 @@ func PullRequest(out *fix.Outcome, rec *record.Record, recordURL string) PR {
 	fmt.Fprintf(&b, "Policy: profile **%s**, baseline `%s`. Recipe: `%s`.\n\n", out.Policy.Profile, esc(out.Baseline), strings.ReplaceAll(out.Recipe, "`", ""))
 
 	b.WriteString("## Proof\n\n")
-	switch out.Status {
-	case fix.Proposed:
+	switch {
+	case out.Status == fix.Proposed:
 		b.WriteString("This service is managed, so the change could not be run in a container. The tests below ran against the nominated staging endpoint. Treat this as a proposal until they pass after you apply it.\n\n")
+	case ep.Direction == finding.Outbound && harness.IsClientReport(out.After):
+		b.WriteString("This endpoint is a TLS client. Pledge generated a client with the same TLS settings, ran it in an isolated container with no network, and recorded the ClientHello it sent to Pledge's own test servers before and after the change. The servers this client really talks to were not contacted.\n\n")
 	default:
 		b.WriteString("Pledge built this service in an isolated container, with a throwaway certificate and no network, and ran real handshakes against it before and after the change.\n\n")
 	}
@@ -131,8 +134,15 @@ func PullRequest(out *fix.Outcome, rec *record.Record, recordURL string) PR {
 		b.WriteString(".\n")
 	}
 
-	b.WriteString("\n## Clients that stop connecting\n\n")
-	if len(out.Affected) == 0 {
+	client := ep.Direction == finding.Outbound && harness.IsClientReport(out.After)
+	if client {
+		b.WriteString("\n## Servers that go out of reach\n\n")
+	} else {
+		b.WriteString("\n## Clients that stop connecting\n\n")
+	}
+	if len(out.Affected) == 0 && client {
+		b.WriteString("None of the test servers that this client reached before the change.\n")
+	} else if len(out.Affected) == 0 {
 		b.WriteString("None that connected before the change.\n")
 	} else {
 		list(&b, out.Affected)

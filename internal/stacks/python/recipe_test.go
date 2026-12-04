@@ -318,7 +318,10 @@ func TestCommandLineEndsBlocked(t *testing.T) {
 	}
 }
 
-func TestOutboundIsUnverified(t *testing.T) {
+// An outbound context is proved with the client suite: the pinned curve is
+// confirmed by the ClientHello the generated client sends, set_ecdh_curve
+// becomes set_groups, and the same suite passes on the result.
+func TestFixOutboundSeeded(t *testing.T) {
 	needDocker(t)
 	dir := writeTree(t, map[string]string{"client.py": "import ssl\nctx = ssl.create_default_context()\nctx.set_ecdh_curve('prime256v1')\n"})
 	ep := endpointAt(t, dir, "client.py", 0)
@@ -326,7 +329,105 @@ func TestOutboundIsUnverified(t *testing.T) {
 		t.Fatalf("code %s", c)
 	}
 	out := engineFix(t, dir, ep, policy.Default())
-	if out.Status != fix.Unverified || out.Diff != "" || !strings.Contains(out.Blocker, "outbound") {
-		t.Fatalf("%s %q", out.Status, out.Blocker)
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("status %s: %s\n%+v", out.Status, out.Blocker, out.Attempts)
+	}
+	if out.Finding.Code != finding.ClientPinned || !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the pin: %s confirmed=%v", out.Finding.Code, out.Finding.Confirmed)
+	}
+	for id, want := range map[string][2]string{
+		"C1": {"P-256", "X25519MLKEM768"},
+		"C2": {"key share P-256, no retry", "key share X25519MLKEM768, no retry"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "connected"},
+		"C5": {"P-256", "X25519MLKEM768, P-384"},
+		"C6": {"connected", "connected"},
+		// Measured: with P-256 gone from the list, OpenSSL 3.5.9 rejects a
+		// P-256 certificate under TLS 1.2. Recorded and reported, not hidden.
+		"C7": {"connected", "refused"},
+	} {
+		b, _ := out.Before.Test(id)
+		a, _ := out.After.Test(id)
+		if b.Observed != want[0] || a.Observed != want[1] {
+			t.Errorf("%s before %q after %q, want %v", id, b.Observed, a.Observed, want)
+		}
+	}
+	if !strings.Contains(out.Diff, `+ctx.set_groups('X25519MLKEM768/secp384r1')`) {
+		t.Errorf("diff\n%s", out.Diff)
+	}
+	if !strings.HasPrefix(out.RigNotes[0], "extract: tested a generated client on python:3.15-slim") {
+		t.Errorf("rig %v", out.RigNotes)
+	}
+	if len(out.Affected) != 1 || !strings.Contains(out.Affected[0], "P-256 ECDSA certificate") {
+		t.Errorf("affected %v", out.Affected)
+	}
+}
+
+// A real repository: ToolUniverse's PubMed helper mounts a requests adapter
+// whose context is create_default_context() with set_ecdh_curve("prime256v1").
+// Its Dockerfile is FROM python:3.12-slim, which this environment cannot
+// pull, so python:3.13-slim stands in for that one image for the baseline.
+// The recipe moves the Dockerfile to python:3.15-slim (set_groups needs it)
+// and the proof runs on that image.
+func TestFixOutboundToolUniverse(t *testing.T) {
+	needDocker(t)
+	dir := realrepo.Checkout(t, realrepo.ToolUniverse)
+	ep := endpointAt(t, dir, "src/tooluniverse/pubmed_utils_tool.py", 63)
+	if ep.Direction != finding.Outbound || finding.Classify(ep, aligned()).Code != finding.ClientPinned || ep.Attrs["base_image"] != "python:3.12-slim" {
+		t.Fatalf("%+v", ep)
+	}
+	ep.Attrs[AttrStandIn+"python:3.12-slim"] = "python:3.13-slim"
+	out := engineFix(t, dir, ep, policy.Default())
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("status %s: %s\n%+v", out.Status, out.Blocker, out.Attempts)
+	}
+	if out.Finding.Code != finding.ClientPinned || !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the pin: %s", out.Finding.Code)
+	}
+	for id, want := range map[string][2]string{
+		"C1": {"P-256", "X25519MLKEM768"},
+		"C2": {"key share P-256, no retry", "key share X25519MLKEM768, no retry"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "connected"},
+		"C5": {"P-256", "X25519MLKEM768, P-384"},
+		"C6": {"connected", "connected"},
+		"C7": {"connected", "refused"},
+	} {
+		b, _ := out.Before.Test(id)
+		a, _ := out.After.Test(id)
+		if b.Observed != want[0] || a.Observed != want[1] {
+			t.Errorf("%s before %q after %q, want %v", id, b.Observed, a.Observed, want)
+		}
+	}
+	for _, w := range []string{"-FROM python:3.12-slim", "+FROM python:3.15-slim", `-        context.set_ecdh_curve("prime256v1")`, `+        context.set_groups("X25519MLKEM768/secp384r1")`} {
+		if !strings.Contains(out.Diff, w) {
+			t.Errorf("diff lacks %q\n%s", w, out.Diff)
+		}
+	}
+	if !strings.Contains(out.RigNotes[0], "python:3.15-slim (the base image of Dockerfile)") {
+		t.Errorf("the proof must run on the image the change selects: %v", out.RigNotes)
+	}
+	noted := false
+	for _, n := range out.Notes {
+		noted = noted || strings.Contains(n, "really talks to were not contacted")
+	}
+	if !noted {
+		t.Errorf("the reviewer must be told the real peer was not contacted: %v", out.Notes)
+	}
+}
+
+// A cipher list of RSA-authenticated suites only (rootkiwi/an2linuxserver)
+// made the baseline fail every TLS 1.2 handshake against the ECDSA test
+// certificate, and the fix was then rejected for "changing" a certificate
+// chain the baseline never showed.
+func TestRigWidensRSAOnlyCipherList(t *testing.T) {
+	got, widened := withECDSATwins("ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-SHA")
+	if !widened || got != "ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-SHA:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-SHA" {
+		t.Fatalf("%q %v", got, widened)
+	}
+	for _, same := range []string{"ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384", "HIGH:!aNULL", "ECDHE+AESGCM"} {
+		if got, widened := withECDSATwins(same); widened || got != same {
+			t.Fatalf("%q changed to %q", same, got)
+		}
 	}
 }

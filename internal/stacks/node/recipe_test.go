@@ -330,7 +330,10 @@ func TestReadyProducesNoChange(t *testing.T) {
 	}
 }
 
-func TestOutboundIsUnverified(t *testing.T) {
+// An outbound call is proved with the client suite: the pinned curve is
+// confirmed by the ClientHello the generated client sends, the recipe edits
+// the call, and the same suite passes on the result.
+func TestFixOutboundSeeded(t *testing.T) {
 	needDocker(t)
 	dir := writeTree(t, map[string]string{"client.js": "const tls = require('tls');\ntls.connect({ host: 'a', ecdhCurve: 'prime256v1' });\n"})
 	ep := endpointAt(t, dir, "client.js", 0)
@@ -338,14 +341,82 @@ func TestOutboundIsUnverified(t *testing.T) {
 		t.Fatalf("code %s", c)
 	}
 	out := engineFix(t, dir, ep, policy.Default())
-	if out.Status != fix.Unverified || out.Diff != "" || !strings.Contains(out.Blocker, "outbound") {
-		t.Fatalf("%s %q", out.Status, out.Blocker)
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("status %s: %s\n%+v", out.Status, out.Blocker, out.Attempts)
 	}
-	// The recipe itself still knows the edit; it is simply never claimed.
-	if _, err := (Stack{}).Fix(repo.Open(dir), ep, aligned(), stack.FixContext{}); err != nil {
-		t.Fatal(err)
+	if out.Finding.Code != finding.ClientPinned || !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the pin: %s confirmed=%v", out.Finding.Code, out.Finding.Confirmed)
 	}
-	if !strings.Contains(read(t, dir, "client.js"), "ecdhCurve: 'X25519MLKEM768/secp384r1'") {
-		t.Error("client edit missing")
+	for id, want := range map[string][2]string{
+		"C1": {"P-256", "X25519MLKEM768"},
+		"C2": {"key share P-256, no retry", "key share X25519MLKEM768, no retry"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "connected"},
+		"C5": {"P-256", "X25519MLKEM768, P-384"},
+		"C6": {"connected", "connected"},
+		// Measured: with P-256 gone from the list, OpenSSL 3.5.9 rejects a
+		// P-256 certificate under TLS 1.2. The aligned profile drops P-256,
+		// so this is recorded and reported, not hidden.
+		"C7": {"connected", "refused"},
+	} {
+		if b, a := observed(t, out, id); b != want[0] || a != want[1] {
+			t.Errorf("%s before %q after %q, want %v", id, b, a, want)
+		}
+	}
+	if !strings.Contains(out.Diff, "+tls.connect({ host: 'a', ecdhCurve: 'X25519MLKEM768/secp384r1' });") {
+		t.Errorf("diff\n%s", out.Diff)
+	}
+	if !strings.HasPrefix(out.RigNotes[0], "extract: tested a generated tls.connect client on node:24-slim") {
+		t.Errorf("rig %v", out.RigNotes)
+	}
+	if len(out.Affected) != 1 || !strings.Contains(out.Affected[0], "P-256 ECDSA certificate") {
+		t.Errorf("affected %v", out.Affected)
+	}
+}
+
+// A real repository: the Mercedes-Benz Homey app builds an https.Agent for
+// its WebSocket client with ecdhCurve 'X25519:prime256v1:secp384r1'. The
+// generated client carries the agent's ciphers, versions and curve list;
+// its ClientHello confirms the pin, and the edited list passes the suite.
+func TestFixOutboundMercedesHomey(t *testing.T) {
+	needDocker(t)
+	dir := realrepo.Checkout(t, realrepo.MercedesHomey)
+	ep := endpointAt(t, dir, "lib/websocket.js", 386)
+	if ep.Direction != finding.Outbound || finding.Classify(ep, aligned()).Code != finding.ClientPinned {
+		t.Fatalf("%+v", ep)
+	}
+	out := engineFix(t, dir, ep, policy.Default())
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("status %s: %s\n%+v", out.Status, out.Blocker, out.Attempts)
+	}
+	if out.Finding.Code != finding.ClientPinned || !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the pin: %s", out.Finding.Code)
+	}
+	for id, want := range map[string][2]string{
+		"C1": {"X25519", "X25519MLKEM768"},
+		"C2": {"key share X25519, no retry", "key share X25519MLKEM768, no retry"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "connected"},
+		"C5": {"X25519, P-256, P-384", "X25519MLKEM768, P-384"},
+		"C6": {"connected", "connected"},
+		"C7": {"connected", "refused"},
+	} {
+		if b, a := observed(t, out, id); b != want[0] || a != want[1] {
+			t.Errorf("%s before %q after %q, want %v", id, b, a, want)
+		}
+	}
+	if len(out.ChangedFiles) != 1 || out.ChangedFiles[0] != "lib/websocket.js" ||
+		!strings.Contains(out.Diff, "-      ecdhCurve: 'X25519:prime256v1:secp384r1',") || !strings.Contains(out.Diff, "+      ecdhCurve: 'X25519MLKEM768/secp384r1',") {
+		t.Errorf("changed %v\n%s", out.ChangedFiles, out.Diff)
+	}
+	// The agent's cipher list is built with join(':'), so it is not a
+	// literal and is not carried; the rig says so.
+	for _, w := range []string{"https.Agent", "ecdhCurve=X25519MLKEM768/secp384r1", "minVersion=TLSv1.2", "maxVersion=TLSv1.3", "computed at run time: ciphers"} {
+		if !strings.Contains(strings.Join(out.RigNotes, " "), w) {
+			t.Errorf("rig notes lack %q: %v", w, out.RigNotes)
+		}
+	}
+	if len(out.Affected) != 1 || !strings.Contains(out.Affected[0], "P-256 ECDSA certificate") {
+		t.Errorf("affected %v", out.Affected)
 	}
 }

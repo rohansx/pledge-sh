@@ -10,6 +10,7 @@ import (
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/harness"
 	"github.com/pledge-dev/pledge/internal/policy"
+	"github.com/pledge-dev/pledge/internal/probe"
 	"github.com/pledge-dev/pledge/internal/repo"
 )
 
@@ -92,7 +93,7 @@ type DirMount struct {
 type FileMount struct {
 	Container string
 	Content   []byte // literal content, unless Cert is set
-	Cert      string // "cert" | "key" | "chain" | "certkey" (cert then key in one PEM): the job's throwaway certificate
+	Cert      string // "cert" | "key" | "chain" | "certkey" (cert then key in one PEM): the job's throwaway certificate; "roots": the certificates a client rig must trust
 	Mode      uint32
 }
 
@@ -133,7 +134,26 @@ type Rig struct {
 	// cannot run in a container (cloud load balancers).
 	Staging string
 
+	// Client, when set, makes this a client rig: the container holds a TLS
+	// client, not a server. Port, ServerLog, ConfigTest and HealthPath are
+	// ignored and the client suite (C1 to C6) judges it.
+	Client *ClientRig
+
 	Notes []string
+}
+
+// ClientRig says how to make the client in a rig's container connect. The
+// container's own command (Rig.Cmd) only has to prepare the client and stay
+// alive; the test servers run outside it, on the job's internal network.
+type ClientRig struct {
+	// Ready, when set, is run inside the container until it exits 0, for
+	// example once a generated program has been compiled.
+	Ready []string
+	// Connect is run inside the container once per test server, with the
+	// server's host:port and the name on its certificate appended as two
+	// arguments. It makes one TLS connection, verifies the certificate
+	// mounted from the job's throwaway certificate, and exits.
+	Connect []string
 }
 
 var registry = map[string]Stack{}
@@ -229,8 +249,34 @@ func AffectedClients(baseline *harness.Report, kx policy.KX) []string {
 	if t, ok := baseline.Test("T6"); ok && t.Observed == "connected" && (len(kx.Classical) == 0 || kx.TLS12 == "disable") {
 		out = append(out, fmt.Sprintf("TLS 1.2 clients are refused under the %s profile: TLS 1.2 has no hybrid key exchange.", kx.Profile))
 	}
+	// An outbound endpoint: it is servers, not clients, that go out of reach.
+	if t, ok := baseline.Test("C4"); ok && t.Observed == "connected" && len(kx.Classical) == 0 && len(kx.Exceptions) == 0 {
+		out = append(out, fmt.Sprintf("This client can no longer reach servers that support only classical groups: the %s profile keeps none.", kx.Profile))
+	}
+	if t, ok := baseline.Test("C6"); ok && t.Observed == "connected" && (len(kx.Classical) == 0 && len(kx.Exceptions) == 0 || kx.TLS12 == "disable") {
+		out = append(out, fmt.Sprintf("This client can no longer reach servers that speak only TLS 1.2 under the %s profile: TLS 1.2 has no hybrid key exchange.", kx.Profile))
+	}
 	return out
 }
+
+// AffectedServersOpenSSL lists what an outbound client built on OpenSSL
+// loses beyond AffectedClients. Measured on OpenSSL 3.5.9 (Node.js 24,
+// Python 3.15): under TLS 1.2 the client refuses an ECDSA certificate whose
+// curve is not in its group list ("wrong curve"), so dropping P-256 from the
+// list also drops TLS 1.2 servers with P-256 certificates. TLS 1.3 servers
+// are not affected.
+func AffectedServersOpenSSL(baseline *harness.Report, kx policy.KX) []string {
+	t, ok := baseline.Test("C7")
+	if !ok || t.Observed != "connected" || kx.Allows(probe.P256) || kx.TLS12 == "disable" || len(kx.Classical)+len(kx.Exceptions) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("This client can no longer reach servers that speak only TLS 1.2 and present a P-256 ECDSA certificate: the %s profile drops P-256 from the group list, and OpenSSL then rejects that certificate under TLS 1.2 (test C7). TLS 1.3 servers and TLS 1.2 servers with RSA or P-384 certificates are still reached.", kx.Profile)}
+}
+
+// OutboundNote is what every recipe tells the reviewer of a change to an
+// outbound endpoint: the client suite proves what the client offers, not
+// that its real peers accept it.
+const OutboundNote = "This is an outbound connection, and the proof ran against Pledge's own test servers. The servers this client really talks to were not contacted. If the old setting was a workaround for a peer that mishandles a large ClientHello, that peer will now be sent the hybrid key share: check the code's history before merging."
 
 // Unresolved means a recipe found the setting but its value is produced
 // somewhere else (a Helm value, an environment variable, a template). The

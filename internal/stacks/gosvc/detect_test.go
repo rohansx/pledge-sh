@@ -124,9 +124,24 @@ func TestDetectDexK8sAuthenticator(t *testing.T) {
 	if c := finding.Classify(e, aligned()).Code; c != finding.ClientPinned {
 		t.Errorf("code %s", c)
 	}
-	// Outbound endpoints are never run against the server harness.
-	if _, err := (Stack{}).Rig(repo.Open(realrepo.Checkout(t, realrepo.DexK8sAuthenticator)), eps[0]); err == nil || !strings.Contains(err.Error(), "outbound") {
-		t.Errorf("rig error: %v", err)
+	// An outbound endpoint gets a client rig, never a server one.
+	rigs, err := (Stack{}).Rig(repo.Open(realrepo.Checkout(t, realrepo.DexK8sAuthenticator)), eps[0])
+	if err != nil || len(rigs) != 1 || rigs[0].Client == nil || rigs[0].Port != 0 || rigs[0].Image != "golang:1.16.4-alpine3.13" {
+		t.Fatalf("rigs %+v err %v", rigs, err)
+	}
+	var mainGo string
+	for _, f := range rigs[0].Files {
+		if f.Container == "/pledge/src/main.go" {
+			mainGo = string(f.Content)
+		}
+	}
+	for _, w := range []string{"cfg.CurvePreferences = []tls.CurveID{tls.CurveID(29), tls.CurveID(23), tls.CurveID(24), tls.CurveID(25)}", "cfg.MinVersion = 0x0303", "tls.DialWithDialer"} {
+		if !strings.Contains(mainGo, w) {
+			t.Errorf("generated client lacks %q\n%s", w, mainGo)
+		}
+	}
+	if strings.Contains(mainGo, "ListenAndServe") || !strings.HasPrefix(rigs[0].Notes[0], "extract: compiled a generated Go TLS client") {
+		t.Errorf("not a client rig: %v", rigs[0].Notes)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/fix"
@@ -14,7 +15,7 @@ import (
 	"github.com/pledge-dev/pledge/internal/repo"
 	"github.com/pledge-dev/pledge/internal/sandbox"
 	"github.com/pledge-dev/pledge/internal/stack"
-	_ "github.com/pledge-dev/pledge/internal/stacks/gosvc"
+	"github.com/pledge-dev/pledge/internal/stacks/gosvc"
 )
 
 func needDocker(t *testing.T) {
@@ -243,13 +244,217 @@ func TestDefaultListenerIsBlockedNotFixed(t *testing.T) {
 	}
 }
 
-// An outbound client pin cannot be judged by the server harness: unverified.
-func TestOutboundPinIsUnverified(t *testing.T) {
+const clientSrc = `package main
+
+import (
+	"crypto/tls"
+	"net/http"
+)
+
+func main() {
+	tr := &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion:       tls.VersionTLS12,
+		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+	}}
+	(&http.Client{Transport: tr}).Get("https://upstream.example/")
+}
+`
+
+func clientTests(t *testing.T, out *fix.Outcome, want map[string][2]string) {
+	t.Helper()
+	for id, w := range want {
+		b, _ := out.Before.Test(id)
+		a, _ := out.After.Test(id)
+		if b.Observed != w[0] || a.Observed != w[1] {
+			t.Errorf("%s before %q after %q, want %v", id, b.Observed, a.Observed, w)
+		}
+	}
+}
+
+// An outbound tls.Config is proved with the client suite: a generated client
+// with the same CurvePreferences is compiled, the ClientHello it sends
+// confirms the pin, and after the edit the same suite passes.
+func TestFixOutboundSeeded(t *testing.T) {
+	needDocker(t)
+	dir := writeTree(t, map[string]string{"go.mod": "module example.test/cli\n\ngo 1.24\n", "main.go": clientSrc})
+	ep := endpoint(t, dir, "main.go", func(e finding.Endpoint) bool { return e.Direction == finding.Outbound })
+	out := run(t, dir, ep)
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("%s %q %+v", out.Status, out.Blocker, out.Attempts)
+	}
+	if out.Finding.Code != finding.ClientPinned || !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the pin: %s confirmed=%v", out.Finding.Code, out.Finding.Confirmed)
+	}
+	clientTests(t, out, map[string][2]string{
+		"C1": {"X25519", "X25519MLKEM768"},
+		"C2": {"key share X25519, no retry", "key share X25519MLKEM768, no retry"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "connected"},
+		"C5": {"X25519, P-256", "X25519MLKEM768, P-384"},
+		"C6": {"connected", "connected"},
+		// crypto/tls does not tie a certificate's curve to CurvePreferences.
+		"C7": {"connected", "connected"},
+	})
+	if !strings.Contains(out.Diff, "+\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384},") {
+		t.Errorf("diff\n%s", out.Diff)
+	}
+	if !strings.HasPrefix(out.RigNotes[0], "extract: compiled a generated Go TLS client with golang:1.24") || len(out.Affected) != 0 {
+		t.Errorf("rig %v affected %v", out.RigNotes, out.Affected)
+	}
+	if out.Live.LibraryVersion == "" {
+		t.Error("the Go version must be read from the test container")
+	}
+}
+
+// Under strict the client keeps no classical group: classical-only and
+// TLS 1.2 servers go out of reach, which the suite expects and the outcome lists.
+func TestFixOutboundStrict(t *testing.T) {
+	needDocker(t)
+	dir := writeTree(t, map[string]string{"go.mod": "module example.test/cli\n\ngo 1.24\n", "main.go": clientSrc})
+	ep := endpoint(t, dir, "main.go", func(e finding.Endpoint) bool { return e.Direction == finding.Outbound })
+	pol, err := policy.Parse([]byte("version: 1\nkey_exchange:\n  profile: strict\n  tls12: disable\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := (&fix.Engine{D: &sandbox.Docker{}, Log: t.Logf}).Fix(context.Background(), dir, ep, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != fix.Fixed || !out.After.Pass {
+		t.Fatalf("%s %q %+v", out.Status, out.Blocker, out.Attempts)
+	}
+	clientTests(t, out, map[string][2]string{
+		"C1": {"X25519", "X25519MLKEM768"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "refused"},
+		"C5": {"X25519, P-256", "X25519MLKEM768"},
+		"C6": {"connected", "refused"},
+	})
+	if len(out.Affected) != 2 || !strings.Contains(out.Affected[0], "classical groups") || !strings.Contains(out.Affected[1], "TLS 1.2") {
+		t.Errorf("affected %v", out.Affected)
+	}
+}
+
+// dex-k8s-authenticator pins X25519, P-256, P-384 and P-521 on the
+// http.Transport it uses to reach its identity provider. Its Dockerfile
+// builds with golang:1.16.4-alpine3.13, an image this environment cannot
+// pull, so the test names golang:1.24 as the test image: the pin is
+// confirmed and the fix proved on Go 1.24, not on the repository's own
+// toolchain. The recipe still judges the toolchain by the Dockerfile and
+// moves it, and the handshake shows that the go line must move too.
+func TestFixOutboundDexK8sAuthenticator(t *testing.T) {
 	needDocker(t)
 	dir := realrepo.Checkout(t, realrepo.DexK8sAuthenticator)
 	ep := endpoint(t, dir, "main.go", func(e finding.Endpoint) bool { return e.Direction == finding.Outbound })
+	ep.Attrs[gosvc.AttrTestImage] = "golang:1.24"
 	out := run(t, dir, ep)
-	if out.Status != fix.Unverified || out.Diff != "" || !strings.Contains(out.Blocker, "outbound client") {
-		t.Fatalf("%s %q", out.Status, out.Blocker)
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("%s %q %+v", out.Status, out.Blocker, out.Attempts)
+	}
+	if !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the finding")
+	}
+	clientTests(t, out, map[string][2]string{
+		"C1": {"X25519", "X25519MLKEM768"},
+		"C3": {"refused", "connected"},
+		"C5": {"X25519, P-256, P-384, P-521", "X25519MLKEM768, P-384"},
+		"C6": {"connected", "connected"},
+	})
+	for _, w := range []string{"-FROM golang:1.16.4-alpine3.13", "+FROM golang:1.24-alpine",
+		"+\t\tCurvePreferences:         []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384},", "-go 1.16", "+go 1.24.0"} {
+		if !strings.Contains(out.Diff, w) {
+			t.Errorf("diff lacks %q\n%s", w, out.Diff)
+		}
+	}
+	if len(out.Attempts) != 2 || len(out.Attempts[0].Failed) == 0 {
+		t.Errorf("attempts %+v: the first edit alone must fail while go.mod says go 1.16", out.Attempts)
+	}
+	if !strings.Contains(out.RigNotes[0], "golang:1.24") {
+		t.Errorf("rig %v", out.RigNotes)
+	}
+}
+
+// gonic's ListenBrainz client pins X25519, P-256 and P-384 on purpose (a
+// comment says the peer could not take the larger ClientHello). The
+// repository builds with golang:1.27-alpine3.24, which this environment
+// cannot pull, so golang:1.27 is named as the test image: the same Go line
+// on another base. The pin is confirmed by the generated client's
+// ClientHello, the list is rewritten and the client suite passes; the
+// outcome tells the reviewer that the real peer was never contacted.
+func TestFixOutboundGonic(t *testing.T) {
+	needDocker(t)
+	dir := realrepo.Checkout(t, realrepo.Gonic)
+	ep := endpoint(t, dir, "listenbrainz/listenbrainz.go", nil)
+	if ep.Direction != finding.Outbound || ep.Line != 42 || finding.Classify(ep, policy.Default().ForPath(ep.File, time.Now())).Code != finding.ClientPinned {
+		t.Fatalf("%+v", ep)
+	}
+	ep.Attrs[gosvc.AttrTestImage] = "golang:1.27"
+	out := run(t, dir, ep)
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("%s %q %+v", out.Status, out.Blocker, out.Attempts)
+	}
+	if out.Finding.Code != finding.ClientPinned || !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the pin: %s", out.Finding.Code)
+	}
+	clientTests(t, out, map[string][2]string{
+		"C1": {"X25519", "X25519MLKEM768"},
+		"C2": {"key share X25519, no retry", "key share X25519MLKEM768, no retry"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "connected"},
+		"C5": {"X25519, P-256, P-384", "X25519MLKEM768, P-384"},
+		"C6": {"connected", "connected"},
+		"C7": {"connected", "connected"},
+	})
+	if len(out.ChangedFiles) != 1 || out.ChangedFiles[0] != "listenbrainz/listenbrainz.go" ||
+		!strings.Contains(out.Diff, "+\t\t\t\tCurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384},") {
+		t.Errorf("changed %v\n%s", out.ChangedFiles, out.Diff)
+	}
+	if len(out.Attempts) != 1 {
+		t.Errorf("attempts %+v", out.Attempts)
+	}
+	noted := false
+	for _, n := range out.Notes {
+		noted = noted || strings.Contains(n, "really talks to were not contacted")
+	}
+	if !noted {
+		t.Errorf("the reviewer must be told the real peer was not contacted: %v", out.Notes)
+	}
+}
+
+// get.opentofu.org's release generator: a GitHub client with MinVersion
+// TLS 1.3 and X25519, P-256, P-384. No Dockerfile and `go 1.21` in go.mod, so
+// the generated client is compiled with the default golang:1.24. The first
+// edit alone fails, because a go line below 1.24 keeps the hybrid switched
+// off; the second moves the go line and passes.
+func TestFixOutboundGetOpenTofu(t *testing.T) {
+	needDocker(t)
+	dir := realrepo.Checkout(t, realrepo.GetOpenTofu)
+	ep := endpoint(t, dir, "releases-generator/github/github.go", nil)
+	if ep.Direction != finding.Outbound || ep.Line != 44 {
+		t.Fatalf("%+v", ep)
+	}
+	out := run(t, dir, ep)
+	if out.Status != fix.Fixed || out.After == nil || !out.After.Pass {
+		t.Fatalf("%s %q %+v", out.Status, out.Blocker, out.Attempts)
+	}
+	if out.Finding.Code != finding.ClientPinned || !out.Finding.Confirmed || out.Before.Pass {
+		t.Errorf("baseline must confirm the pin: %s", out.Finding.Code)
+	}
+	clientTests(t, out, map[string][2]string{
+		"C1": {"X25519", "X25519MLKEM768"},
+		"C3": {"refused", "connected"},
+		"C4": {"connected", "connected"},
+		"C5": {"X25519, P-256, P-384", "X25519MLKEM768, P-384"},
+		// MinVersion TLS 1.3: no TLS 1.2 server was ever in reach.
+		"C6": {"refused", "refused"},
+		"C7": {"refused", "refused"},
+	})
+	for _, w := range []string{"tls.X25519MLKEM768, tls.CurveP384", "-go 1.21", "+go 1.24.0"} {
+		if !strings.Contains(out.Diff, w) {
+			t.Errorf("diff lacks %q\n%s", w, out.Diff)
+		}
+	}
+	if len(out.Attempts) != 2 || len(out.Attempts[0].Failed) == 0 {
+		t.Errorf("attempts %+v", out.Attempts)
 	}
 }

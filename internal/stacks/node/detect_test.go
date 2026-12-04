@@ -149,8 +149,14 @@ const re = /ecdhCurve: 'x'/;
 	if ctx.Direction != "" || ctx.Attrs["direction"] == "" || !ctx.Templated {
 		t.Errorf("secure context: %+v", ctx)
 	}
-	if _, err := (Stack{}).Rig(repo.Open(dir), agent); !isNoRig(err) {
-		t.Errorf("outbound endpoint must have no rig, got %v", err)
+	// An outbound endpoint gets a client rig: a generated client that
+	// carries its options, and no server.
+	rigs, err := (Stack{}).Rig(repo.Open(dir), agent)
+	if err != nil || len(rigs) != 1 || rigs[0].Client == nil || rigs[0].Port != 0 || rigs[0].Build != nil {
+		t.Fatalf("outbound endpoint must get one client rig, got %+v %v", rigs, err)
+	}
+	if js := string(rigs[0].Files[0].Content); !strings.Contains(js, `"ecdhCurve":"X25519"`) || !strings.Contains(js, "tls.connect(options") || strings.Contains(js, "createServer") {
+		t.Errorf("generated client:\n%s", js)
 	}
 	if _, err := (Stack{}).Rig(repo.Open(dir), ctx); !isNoRig(err) {
 		t.Errorf("undetermined endpoint must have no rig, got %v", err)

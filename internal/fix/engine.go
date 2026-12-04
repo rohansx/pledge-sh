@@ -291,6 +291,9 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 		out.Status = Ready
 		out.Finding.Code, out.Finding.Status, out.Finding.Confirmed = finding.Ready, finding.StatusReady, true
 		out.Finding.Message = "The hybrid is negotiated and the service matches the " + string(kx.Profile) + " profile, confirmed by handshake test."
+		if harness.IsClientReport(base.Report) {
+			out.Finding.Message = "The client offers the hybrid first and matches the " + string(kx.Profile) + " profile, confirmed by the ClientHello it sent to Pledge's test servers."
+		}
 		if ep.Layer == "ssh" {
 			out.Finding.Code = finding.SSHReady
 			out.Finding.Message = "The unchanged service passes every test of the SSH suite under the " + string(pol.SSH.Profile) + " profile."
@@ -304,7 +307,9 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 		}
 		return out, nil
 	}
-	if ep.Layer == "" || ep.Layer == "tls" {
+	if harness.IsClientReport(base.Report) {
+		out.Finding = reclassifyClient(out.Finding, base.Report, base.Live, ep, kx)
+	} else if ep.Layer == "" || ep.Layer == "tls" {
 		out.Finding = reclassify(out.Finding, base.Report, base.Live, ep, kx)
 	} else if base.Live.StackVersion != "" {
 		// Other layers: judge again with the version read from the running

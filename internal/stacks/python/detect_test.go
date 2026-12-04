@@ -182,7 +182,7 @@ def plain_client():
 		t.Errorf("modern classified %s: %+v", c, modern)
 	}
 	if _, err := (Stack{}).Rig(repo.Open(dir), cli); !isNoRig(err) {
-		t.Errorf("outbound must have no rig: %v", err)
+		t.Errorf("an outbound context whose group list is computed at run time must have no rig: %v", err)
 	}
 }
 

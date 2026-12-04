@@ -187,6 +187,12 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	if fc.Live.LibraryVersion != "" {
 		version, source = fc.Live.LibraryVersion, "the running container"
 	}
+	if ep.Attrs[AttrTestImage] != "" && s.ep.LibraryVersion != "" {
+		// The test ran on an image named for the test, not the repository's
+		// own, so the container says nothing about the toolchain the
+		// repository builds with; its files do.
+		version, source = s.ep.LibraryVersion, s.ep.Attrs["go_version_source"]
+	}
 	if supports, known := finding.LibrarySupportsHybrid("Go", version); known && !supports {
 		next, ok := "", false
 		if s.hasStage {
@@ -289,6 +295,10 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		ch.Steps = append(ch.Steps, steps...)
 		ch.Notes = append(ch.Notes, notes...)
 		t1, ran := fc.LastReport.Test("T1")
+		if !ran {
+			// An outbound config is judged by the client suite.
+			t1, ran = fc.LastReport.Test("C1")
+		}
 		stillClassical := fc.Attempt > 1 && ran && !t1.Pass
 		if s.kind == "config" && len(s.settings) > 0 {
 			if stillClassical {
@@ -323,7 +333,9 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 				ch.Notes = append(ch.Notes, fmt.Sprintf("go.mod says `go %s`, which is only a minimum. `%s.X25519MLKEM768` needs a Go 1.24 or newer toolchain to compile.", m.goVer, target.gf.tlsName))
 			}
 		}
-		if kx.LogGroup && len(steps) > 0 {
+		if target.ep.Direction == finding.Outbound && len(steps) > 0 {
+			ch.Notes = append(ch.Notes, stack.OutboundNote)
+		} else if kx.LogGroup && len(steps) > 0 {
 			ch.Notes = append(ch.Notes, "No logging code was added. To measure which clients still connect classically, record `tls.ConnectionState.CurveID` (Go 1.25 and newer), for example from `http.Request.TLS` in a handler.")
 		}
 	}

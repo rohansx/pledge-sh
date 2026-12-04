@@ -38,6 +38,10 @@ type Session struct {
 	StartTimeout time.Duration
 	// ExternalClients enables the third-party OpenSSL client containers.
 	ExternalClients bool
+
+	// rsaCertPEM and rsaKeyPEM are a second throwaway certificate with an RSA
+	// key, made on first use for the client suite's TLS 1.2 test.
+	rsaCertPEM, rsaKeyPEM []byte
 }
 
 // NewSession creates a session with a fresh throwaway certificate.
@@ -179,6 +183,14 @@ func (s *Session) Run(ctx context.Context, repoDir string, rig *stack.Rig, opts 
 			content = s.CertPEM
 		case "key":
 			content = s.KeyPEM
+		case "roots":
+			// What a client rig trusts: every certificate the client
+			// suite's test servers present.
+			roots, err := s.clientRoots()
+			if err != nil {
+				return nil, err
+			}
+			content = roots
 		case "certkey":
 			// One PEM file holding the certificate followed by its key (HAProxy "crt").
 			content = append(append([]byte{}, s.CertPEM...), s.KeyPEM...)
@@ -261,6 +273,9 @@ func (s *Session) Run(ctx context.Context, repoDir string, rig *stack.Rig, opts 
 		return res, &StartError{Log: err.Error()}
 	}
 	defer s.D.Remove(c.ID)
+	if rig.Client != nil {
+		return s.runClient(ctx, rig, c, network, opts, res)
+	}
 	addr := net.JoinHostPort(c.IP, fmt.Sprint(rig.Port))
 	if err := s.D.WaitPort(ctx, c, addr, s.StartTimeout); err != nil {
 		res.Log += "\n" + err.Error()

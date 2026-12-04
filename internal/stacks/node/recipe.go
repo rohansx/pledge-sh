@@ -246,12 +246,14 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	if got := after.ep.GroupsRaw; got != groups {
 		return nil, fmt.Errorf("node: after the edit %s reads ecdhCurve %q, want %q", src.rel, got, groups)
 	}
-	if kx.LogGroup {
+	if s.sk.dir == finding.Outbound {
+		ch.Notes = append(ch.Notes, stack.OutboundNote)
+	} else if kx.LogGroup {
 		ch.Notes = append(ch.Notes, "Node.js has no API that tells a server which group a connection negotiated, so no logging was added. To measure which clients still connect classically, log the group at the proxy or load balancer in front of this service.")
 	}
 	ch.Files = files
 	ch.Steps = ed.steps
 	ch.Summary = fmt.Sprintf("Sets Node.js key exchange to %s under the %s profile.", groups, kx.Profile)
-	ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+	ch.Affected = append(stack.AffectedClients(fc.Baseline, kx), stack.AffectedServersOpenSSL(fc.Baseline, kx)...)
 	return ch, nil
 }

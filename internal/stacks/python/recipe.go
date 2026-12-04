@@ -242,13 +242,15 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		return nil, fmt.Errorf("python: after the edit %s reads %s(%q), want set_groups(%q)", src.rel, after.ep.Attrs["call"], after.ep.GroupsRaw, groups)
 	}
 	ch.Notes = append(ch.Notes, "SSLContext.set_groups exists from Python 3.15 and needs OpenSSL 3.5 for X25519MLKEM768. On an older interpreter this line raises AttributeError, so every environment that runs this code must be on 3.15.")
-	if kx.LogGroup {
+	if s.ep.Direction == finding.Outbound {
+		ch.Notes = append(ch.Notes, stack.OutboundNote)
+	} else if kx.LogGroup {
 		ch.Notes = append(ch.Notes, "No logging was added. Python 3.15 reports the negotiated group as SSLSocket.group(); log it where connections are accepted to measure which clients still connect classically.")
 	}
 	ch.Files = files
 	ch.Steps = ed.steps
 	ch.Summary = fmt.Sprintf("Sets Python key exchange to %s under the %s profile.", groups, kx.Profile)
-	ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+	ch.Affected = append(stack.AffectedClients(fc.Baseline, kx), stack.AffectedServersOpenSSL(fc.Baseline, kx)...)
 	return ch, nil
 }
 

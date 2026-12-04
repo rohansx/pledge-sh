@@ -30,6 +30,10 @@ Each recipe covers: preconditions (library version, read live when possible), pr
 
 SSH and authentication endpoints set `Endpoint.Layer` and register a classifier with `finding.RegisterClassifier` and a test suite with `verify.RegisterSuite`; their rigs name the suite in `Rig.Suite`. Suites return a `harness.Report` so records and pull requests treat every layer alike.
 
+## Outbound endpoints
+
+An endpoint with `Direction == finding.Outbound` is a TLS client, and a server rig cannot judge it. Return a rig with `Rig.Client` set: the container holds a generated client carrying the endpoint's TLS settings and only has to stay alive; `ClientRig.Connect` is run inside it once per test server with the server's `host:port` and certificate name appended. Mount the certificates to trust with `FileMount{Cert: "roots"}`. The client suite (`harness.RunClient`, tests C1 to C7) records the ClientHello the client sends. `internal/stacks/node/rig.go` is the shortest example. State in the first rig note what was carried and that the client's real peers were not contacted, and add `stack.OutboundNote` to the change.
+
 ## Managed services
 
 A service that cannot run in a container returns a rig with `Staging` set when the policy nominates a staging endpoint (`Endpoint.Attrs["staging"]`), and `*stack.ErrNoRig` otherwise. Without a baseline the finding is reported as unverified and no change is made.
