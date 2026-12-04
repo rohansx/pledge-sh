@@ -283,8 +283,19 @@ var classifiers = map[string]Classifier{}
 // TLS endpoints use Classify.
 func RegisterClassifier(layer string, c Classifier) { classifiers[layer] = c }
 
-// ClassifyAny dispatches on the endpoint's layer.
+var stackClassifiers = map[string]Classifier{}
+
+// RegisterStackClassifier installs the classifier for one stack's endpoints.
+// It takes precedence over the layer's. Managed services use it where the
+// facts a finding rests on are the provider's documentation, not a group
+// list or a library version.
+func RegisterStackClassifier(stack string, c Classifier) { stackClassifiers[stack] = c }
+
+// ClassifyAny dispatches on the endpoint's stack, then its layer.
 func ClassifyAny(ep Endpoint, pol *policy.Policy, kx policy.KX) Finding {
+	if c, ok := stackClassifiers[ep.Stack]; ok {
+		return c(ep, pol, kx)
+	}
 	if c, ok := classifiers[ep.Layer]; ok {
 		return c(ep, pol, kx)
 	}

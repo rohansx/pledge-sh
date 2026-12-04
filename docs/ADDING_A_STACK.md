@@ -33,3 +33,5 @@ SSH and authentication endpoints set `Endpoint.Layer` and register a classifier 
 ## Managed services
 
 A service that cannot run in a container returns a rig with `Staging` set when the policy nominates a staging endpoint (`Endpoint.Attrs["staging"]`), and `*stack.ErrNoRig` otherwise. Without a baseline the finding is reported as unverified and no change is made.
+
+A managed service whose findings rest on the provider's documentation registers its own classifier with `finding.RegisterStackClassifier`, and keeps every documented name in one file with the source URL and the date beside it (`internal/stacks/gcp/facts.go`). Where the documentation cannot be confirmed, the stack proposes nothing and says what could not be confirmed (`internal/stacks/azure`).

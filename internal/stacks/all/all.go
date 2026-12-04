@@ -4,8 +4,10 @@ package all
 import (
 	_ "github.com/pledge-dev/pledge/internal/stacks/apache"
 	_ "github.com/pledge-dev/pledge/internal/stacks/aws"
+	_ "github.com/pledge-dev/pledge/internal/stacks/azure"
 	_ "github.com/pledge-dev/pledge/internal/stacks/caddy"
 	_ "github.com/pledge-dev/pledge/internal/stacks/envoy"
+	_ "github.com/pledge-dev/pledge/internal/stacks/gcp"
 	_ "github.com/pledge-dev/pledge/internal/stacks/gosvc"
 	_ "github.com/pledge-dev/pledge/internal/stacks/haproxy"
 	_ "github.com/pledge-dev/pledge/internal/stacks/java"
