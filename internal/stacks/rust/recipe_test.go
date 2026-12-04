@@ -1,35 +1,13 @@
 package rust
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	"github.com/pledge-dev/pledge/internal/finding"
-	"github.com/pledge-dev/pledge/internal/fix"
-	"github.com/pledge-dev/pledge/internal/policy"
-	"github.com/pledge-dev/pledge/internal/realrepo"
 	"github.com/pledge-dev/pledge/internal/repo"
-	"github.com/pledge-dev/pledge/internal/sandbox"
 	"github.com/pledge-dev/pledge/internal/stack"
 )
-
-// The engine asks for a rig before it lets a recipe run. A Rust endpoint has
-// none, so the outcome is unverified and the working copy is untouched.
-func TestEngineLeavesMiniserveUnverified(t *testing.T) {
-	dir := realrepo.Checkout(t, realrepo.Miniserve)
-	before := read(t, dir, "Cargo.toml")
-	out, err := (&fix.Engine{D: &sandbox.Docker{}, Log: t.Logf, NoExternalClients: true}).Fix(context.Background(), dir, detect(t, dir)[0], policy.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Status != fix.Unverified || out.Diff != "" || !strings.Contains(out.Blocker, "crates.io") {
-		t.Fatalf("status %s diff %q blocker %q", out.Status, out.Diff, out.Blocker)
-	}
-	if read(t, dir, "Cargo.toml") != before {
-		t.Error("an unverified endpoint must not be edited")
-	}
-}
 
 func TestSyntheticCases(t *testing.T) {
 	dir := writeTree(t, map[string]string{

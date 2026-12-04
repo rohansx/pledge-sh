@@ -14,7 +14,7 @@ It does three things that a scanner does not:
 |---|---|---|
 | TLS key exchange | nginx, HAProxy, Apache httpd, Envoy, ingress-nginx and Envoy Gateway on Kubernetes | Fixed and proved in a container |
 | TLS key exchange | Go, Node.js, Python and Java services, Caddy, Traefik | Fixed and proved in a container (Java only under the `strict` profile) |
-| TLS key exchange | Rust services on rustls | Found and explained; not fixed |
+| TLS key exchange | Rust services on rustls | Fixed and proved on a generated server with the same rustls version and provider; the project's own binary is not built |
 | TLS key exchange | AWS load balancer policies (Terraform, CloudFormation) | Change proposed; proved only against a staging endpoint you nominate |
 | SSH | OpenSSH server and client configuration | See [docs/STATUS.md](docs/STATUS.md) |
 | Authentication | Certificate and CA keys (cert-manager, cfssl, step-ca, Vault, Terraform, OpenSSL), token signing | Stopgap key sizes fixed where a tool can be exercised; token signing is reported, never changed |

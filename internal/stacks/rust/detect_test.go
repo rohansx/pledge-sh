@@ -95,11 +95,6 @@ func TestDetectMiniserve(t *testing.T) {
 	if f.Code != finding.LibTooOld || !strings.Contains(f.Message, "ring 0.17.14 has no ML-KEM") {
 		t.Errorf("classified %s: %s", f.Code, f.Message)
 	}
-	if _, err := (Stack{}).Rig(repo.Open(dir), e); err == nil {
-		t.Error("a Rust endpoint cannot be built in the sandbox; Rig must say so")
-	} else if _, ok := err.(*stack.ErrNoRig); !ok {
-		t.Errorf("rig: %v", err)
-	}
 }
 
 func TestRecipeMiniserve(t *testing.T) {
@@ -115,7 +110,7 @@ func TestRecipeMiniserve(t *testing.T) {
 		t.Fatalf("diff %q", got)
 	}
 	notes := strings.Join(ch.Notes, "\n")
-	for _, w := range []string{"not verified", "Cargo.lock"} {
+	for _, w := range []string{"did not build this crate", "minimal rustls server", "Cargo.lock"} {
 		if !strings.Contains(notes, w) {
 			t.Errorf("notes lack %q:\n%s", w, notes)
 		}

@@ -111,7 +111,8 @@ type site struct {
 	ppq       bool      // prefer-post-quantum is known to be on
 	resolved  string    // rustls version in use, when known
 	lockFile  string
-	codeRefs  []string // source files naming the ring provider
+	locked    map[string]string // crates Cargo.lock resolves to exactly one version
+	codeRefs  []string          // source files naming the ring provider
 	manifest  string
 	needsBump bool
 
@@ -503,6 +504,12 @@ func (sc *scanner) rustlsSite(m string, data []byte, entries []tentry, deps []*d
 				le := parseTOML(ld)
 				lockRustls, lockRing = lockVersions(le, "rustls"), lockVersions(le, "ring")
 				s.lockFile = lf
+				s.locked = map[string]string{}
+				for _, crate := range pinnedCrates {
+					if v := lockVersions(le, crate); len(v) == 1 {
+						s.locked[crate] = v[0]
+					}
+				}
 			}
 			break
 		}
