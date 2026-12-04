@@ -320,6 +320,7 @@ func (t *tree) fill(s *site) {
 		if s.kind != "godebug" {
 			ep.Sources = append(ep.Sources, finding.Source{Role: "flag", File: g.file, Line: g.line, Text: "GODEBUG " + g.String()})
 			ep.Attrs["godebug"] = strings.TrimPrefix(ep.Attrs["godebug"]+","+g.String(), ",")
+			ep.Attrs[finding.AttrPQDisabledBy] = strings.TrimPrefix(fmt.Sprintf("%s, GODEBUG %s (%s:%d)", ep.Attrs[finding.AttrPQDisabledBy], g, g.file, g.line), ", ")
 		}
 	}
 }

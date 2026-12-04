@@ -109,6 +109,11 @@ func init() {
 				"go.mod":  "module example.test/web\n\ngo 1.24\n\ngodebug tlsmlkem=0\n",
 				"main.go": "package main\n\nimport (\n\t\"crypto/tls\"\n\t\"net/http\"\n)\n\nfunc main() {\n\tsrv := &http.Server{Addr: \":8443\", TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}\n\tsrv.ListenAndServeTLS(\"tls.crt\", \"tls.key\")\n}\n"},
 			Why: "The hybrid is switched off by a godebug line in go.mod; the flag has to go."},
+		Case{ID: "go-godebug-off-server-endpoint", Stack: "go", File: "main.go", Want: fix.Fixed, WantCode: finding.PQDisabled, WantDiff: []string{"-godebug tlsmlkem=0"},
+			Files: map[string]string{
+				"go.mod":  "module example.test/web\n\ngo 1.24\n\ngodebug tlsmlkem=0\n",
+				"main.go": "package main\n\nimport (\n\t\"crypto/tls\"\n\t\"net/http\"\n)\n\nfunc main() {\n\tsrv := &http.Server{Addr: \":8443\", TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}\n\tsrv.ListenAndServeTLS(\"tls.crt\", \"tls.key\")\n}\n"},
+			Why: "The same tree seen from the server: nothing is pinned there, so the confirmed finding must name the godebug flag, not a classical pin."},
 		Case{ID: "caddy-cf-reporting", Stack: "caddy", Pin: pin(realrepo.CFReporting), File: "caddy/Caddyfile.http01", Line: 15,
 			Want: fix.Fixed, WantCode: finding.PinnedClassical, WantDiff: []string{"x25519mlkem768"},
 			Why: "curves x25519 secp256r1 secp384r1 in a site's tls block."},

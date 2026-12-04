@@ -105,6 +105,12 @@ type Endpoint struct {
 	Attrs map[string]string `json:"attrs,omitempty"`
 }
 
+// AttrPQDisabledBy is the Attrs key under which a stack names a flag set
+// elsewhere (for Go, a GODEBUG setting in go.mod or the environment) that
+// switches the hybrid off for an endpoint that pins nothing itself. The flag
+// has its own endpoint, carrying PQDisabled, where it is set.
+const AttrPQDisabledBy = "pq_disabled_by"
+
 // MakeID derives a stable endpoint ID from its identity, not its content.
 func MakeID(stack, file, discriminator string) string {
 	sum := sha256.Sum256([]byte(stack + "\x00" + file + "\x00" + discriminator))

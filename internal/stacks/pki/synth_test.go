@@ -427,3 +427,51 @@ func TestJSONReader(t *testing.T) {
 		}
 	}
 }
+
+// Moving a key from RSA to ECDSA drops the rsa_bits line it no longer uses,
+// and the reverse drops ecdsa_curve. A value read from a variable is left in
+// place, since other resources may read it too.
+func TestTerraformAlgorithmSwitchDropsTheOtherSetting(t *testing.T) {
+	const tree = `resource "tls_private_key" "web" {
+  algorithm = "RSA"
+  rsa_bits  = 2048
+}
+
+resource "tls_cert_request" "web" {
+  private_key_pem = tls_private_key.web.private_key_pem
+  subject {
+    common_name = "web.internal"
+  }
+}
+`
+	dir := writeTree(t, map[string]string{"infra/tls.tf": tree})
+	snapshot(t, dir)
+	if _, err := fixIn(t, dir, pick(t, detect(t, dir), "infra/tls.tf", "tls_private_key.web"), policy.Default()); err != nil {
+		t.Fatal(err)
+	}
+	wantDiff(t, dir, []string{"infra/tls.tf"},
+		[]string{`  algorithm = "RSA"`, `  rsa_bits  = 2048`},
+		[]string{`  ecdsa_curve = "P384"`, `  algorithm = "ECDSA"`})
+
+	// RSA-3072 as the stopgap: an ECDSA key moves to RSA and loses its curve.
+	const ec = `resource "tls_private_key" "web" {
+  algorithm   = "ECDSA"
+  ecdsa_curve = "P256"
+}
+
+resource "tls_cert_request" "web" {
+  private_key_pem = tls_private_key.web.private_key_pem
+  subject {
+    common_name = "web.internal"
+  }
+}
+`
+	dir = writeTree(t, map[string]string{"infra/tls.tf": ec})
+	snapshot(t, dir)
+	if _, err := fixIn(t, dir, pick(t, detect(t, dir), "infra/tls.tf", "tls_private_key.web"), mustPolicy(t, "authentication:\n  stopgap: RSA-3072\n")); err != nil {
+		t.Fatal(err)
+	}
+	wantDiff(t, dir, []string{"infra/tls.tf"},
+		[]string{`  algorithm   = "ECDSA"`, `  ecdsa_curve = "P256"`},
+		[]string{`  rsa_bits = 3072`, `  algorithm   = "RSA"`})
+}

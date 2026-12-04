@@ -191,3 +191,34 @@ func TestDetectGrafanaZabbixGodebugDirective(t *testing.T) {
 		t.Errorf("go.mod edit touched other bytes")
 	}
 }
+
+// A server governed by "godebug tlsmlkem=0" in its go.mod pins nothing
+// itself; its endpoint records which flag switches the hybrid off, so the
+// confirmed finding can name it.
+func TestServerUnderGodebugRecordsTheFlag(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module example.test/web\n\ngo 1.24\n\ngodebug tlsmlkem=0\n",
+		"main.go": "package main\n\nimport (\n\t\"crypto/tls\"\n\t\"net/http\"\n)\n\nfunc main() {\n\tsrv := &http.Server{Addr: \":8443\", TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}\n\tsrv.ListenAndServeTLS(\"tls.crt\", \"tls.key\")\n}\n"})
+	var srv, flag *finding.Endpoint
+	eps := detect(t, dir)
+	for i := range eps {
+		switch eps[i].File {
+		case "main.go":
+			srv = &eps[i]
+		case "go.mod":
+			flag = &eps[i]
+		}
+	}
+	if srv == nil || flag == nil {
+		t.Fatalf("endpoints: %+v", eps)
+	}
+	if got := srv.Attrs[finding.AttrPQDisabledBy]; got != "GODEBUG tlsmlkem=0 (go.mod:5)" {
+		t.Errorf("server endpoint names %q", got)
+	}
+	if srv.PQDisabled != "" || srv.GroupsSet {
+		t.Errorf("server endpoint: %+v", srv)
+	}
+	if flag.Attrs[finding.AttrPQDisabledBy] != "" {
+		t.Errorf("the flag's own endpoint already carries PQDisabled: %+v", flag.Attrs)
+	}
+}

@@ -262,15 +262,32 @@ func tfTLSKeys(m *tfModule) []*site {
 				}
 				return nil
 			}
+			// drop removes a setting the new algorithm ignores. Only a value
+			// written in the resource itself is removed: one read from a
+			// variable may be read by other resources too.
+			drop := func(attr string, sl slot) {
+				if !sl.set || sl.via != "" || sl.file != p.res.f.rel {
+					return
+				}
+				ls, next := lineBounds(p.res.f.data, sl.start)
+				pl.edits = append(pl.edits, edit{sl.file, ls, next, ""})
+				pl.steps = append(pl.steps, fmt.Sprintf("Removed `%s`, which the new algorithm ignores, from `tls_private_key.%s` in `%s` line %d.", attr, name, sl.file, sl.line))
+			}
 			var err error
 			switch goal.Algo {
 			case "ECDSA":
 				if err = set("algorithm", p.algo, "ECDSA", true); err == nil {
 					err = set("ecdsa_curve", p.curve, fmt.Sprintf("P%d", goal.Bits), true)
 				}
+				if err == nil && p.algo.value != "ECDSA" {
+					drop("rsa_bits", p.rsa)
+				}
 			case "RSA":
 				if err = set("algorithm", p.algo, "RSA", true); err == nil {
 					err = set("rsa_bits", p.rsa, strconv.Itoa(goal.Bits), false)
+				}
+				if err == nil && p.algo.value != "RSA" {
+					drop("ecdsa_curve", p.curve)
 				}
 			default:
 				err = fmt.Errorf("pki: no tls provider setting for %s", goal.Name())

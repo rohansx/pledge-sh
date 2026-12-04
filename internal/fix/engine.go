@@ -605,6 +605,11 @@ func reclassify(f finding.Finding, base *harness.Report, live stack.LiveFacts, e
 	}
 	// Static analysis expected the endpoint to be ready; the handshake disagrees.
 	switch {
+	case !t1.Pass && ep.Attrs[finding.AttrPQDisabledBy] != "":
+		// Nothing is pinned here: a flag set elsewhere switches the hybrid off.
+		f.Code = finding.PQDisabled
+		f.Message = "The hybrid is switched off by " + ep.Attrs[finding.AttrPQDisabledBy] + ": a modern client negotiated " + t1.Observed + ". This endpoint sets no classical-only group list of its own."
+		f.Fix = "Remove the flag; note the reason it was added."
 	case !t1.Pass:
 		f.Code = finding.PinnedClassical
 		f.Message = "A modern client negotiated " + t1.Observed + ", not the hybrid."
