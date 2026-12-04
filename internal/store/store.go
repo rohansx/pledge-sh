@@ -17,7 +17,11 @@ var ErrNotFound = errors.New("store: not found")
 
 // Repo is an installed repository.
 type Repo struct {
-	FullName       string `json:"full_name"` // owner/name
+	FullName string `json:"full_name"` // owner/name
+	// Forge names the host: "gitlab", "bitbucket", or "github". Empty means
+	// GitHub, which is what every repository saved before other hosts existed
+	// carries.
+	Forge          string `json:"forge,omitempty"`
 	InstallationID int64  `json:"installation_id"`
 	DefaultBranch  string `json:"default_branch"`
 	Head           string `json:"head,omitempty"` // last scanned commit

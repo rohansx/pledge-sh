@@ -1,4 +1,4 @@
-// Package orchestrator turns GitHub events into jobs and runs them: scans,
+// Package orchestrator turns events from a code host into jobs and runs them: scans,
 // fixes with proof, and pull request checks. Every job moves through recorded
 // states, and running a job twice yields the same pull request, not a second.
 package orchestrator
@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"github.com/pledge-dev/pledge/internal/billing"
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/fix"
+	"github.com/pledge-dev/pledge/internal/forge"
 	"github.com/pledge-dev/pledge/internal/github"
 	"github.com/pledge-dev/pledge/internal/model"
 	"github.com/pledge-dev/pledge/internal/policy"
@@ -31,13 +34,18 @@ import (
 // reasons (registry rate limits, network).
 const MaxJobAttempts = 3
 
-// Service wires the store, GitHub and the fix engine together.
+// Service wires the store, the code hosts and the fix engine together.
 type Service struct {
-	Store  store.Store
-	GH     *github.Client
-	Docker *sandbox.Docker
-	Model  model.Client
-	Signer record.Signer
+	Store store.Store
+	// GH is GitHub. GitLab and Bitbucket are the other hosts; each is nil
+	// when not configured. Assign a client only when there is one: a nil
+	// pointer stored in the interface is not nil.
+	GH        Forge
+	GitLab    Forge
+	Bitbucket Forge
+	Docker    *sandbox.Docker
+	Model     model.Client
+	Signer    record.Signer
 	// BaseURL is where the web interface is served; record links point there.
 	BaseURL string
 	// DefaultPlan is the plan a newly installed private repository gets
@@ -93,55 +101,73 @@ func (s *Service) RequestFix(ctx context.Context, repo, endpointID string) (*sto
 	return s.enqueue(ctx, repo, store.KindFix, endpointID, fixPayload{EndpointID: endpointID})
 }
 
-// event is the union of the webhook fields Pledge reads.
-type event struct {
-	Action       string `json:"action"`
-	Installation struct {
-		ID int64 `json:"id"`
-	} `json:"installation"`
-	Repositories        []ghRepo `json:"repositories"`
-	RepositoriesAdded   []ghRepo `json:"repositories_added"`
-	RepositoriesRemoved []ghRepo `json:"repositories_removed"`
-	Repository          struct {
-		FullName      string `json:"full_name"`
-		DefaultBranch string `json:"default_branch"`
-	} `json:"repository"`
-	Ref     string `json:"ref"`
-	After   string `json:"after"`
-	Commits []struct {
-		Added    []string `json:"added"`
-		Modified []string `json:"modified"`
-		Removed  []string `json:"removed"`
-	} `json:"commits"`
-	Number      int `json:"number"`
-	PullRequest struct {
-		Merged bool `json:"merged"`
-		Head   struct {
-			Ref  string `json:"ref"`
-			SHA  string `json:"sha"`
-			Repo struct {
-				FullName string `json:"full_name"`
-			} `json:"repo"`
-		} `json:"head"`
-		Base struct {
-			Ref string `json:"ref"`
-		} `json:"base"`
-	} `json:"pull_request"`
+// Forge is one code host as the orchestrator uses it. The GitHub App client,
+// the GitLab client and the Bitbucket Cloud client implement it. installation
+// is the GitHub App installation; hosts reached with one token ignore it.
+type Forge interface {
+	// Repo fetches a repository's default branch and visibility.
+	Repo(ctx context.Context, installation int64, repo string) (*forge.RepoInfo, error)
+	// Checkout clones one ref into dir and returns the commit.
+	Checkout(ctx context.Context, installation int64, repo, ref, dir string) (string, error)
+	// PushPatch commits a diff on a pledge/ branch and pushes it. Every
+	// implementation refuses any other branch.
+	PushPatch(ctx context.Context, installation int64, repo, dir, branch, message, patch string) (string, error)
+	// EnsurePR opens the pull (or merge) request for head, or updates it.
+	EnsurePR(ctx context.Context, installation int64, repo, head, base, title, body string, draft bool) (*forge.PullRequest, error)
+	// Decorate adds labels and reviewers where the host has them.
+	Decorate(ctx context.Context, installation int64, repo string, number int, labels, reviewers []string) error
+	// EnsureIssue opens or updates the issue for a blocker. A host without
+	// issues returns number 0.
+	EnsureIssue(ctx context.Context, installation int64, repo, title, body string) (*forge.Issue, error)
+	// ReportCheck publishes the verdict on a pull request's head: a check
+	// run, or a commit status where the host has no checks.
+	ReportCheck(ctx context.Context, installation int64, repo string, check forge.Check) error
+	// VerifyWebhook authenticates one delivery with the configured secret.
+	VerifyWebhook(secret []byte, header http.Header, body []byte) bool
+	// DecodeEvents reads a verified delivery. Deliveries Pledge does not act
+	// on decode to nothing.
+	DecodeEvents(header http.Header, body []byte) ([]forge.Event, error)
 }
 
-type ghRepo struct {
-	FullName string `json:"full_name"`
+// Forge returns the client for a forge name, or nil when that host is not
+// configured. An empty name is GitHub.
+func (s *Service) Forge(name string) Forge {
+	switch forge.Name(name) {
+	case forge.GitHub:
+		return s.GH
+	case forge.GitLab:
+		return s.GitLab
+	case forge.Bitbucket:
+		return s.Bitbucket
+	}
+	return nil
 }
 
+func (s *Service) forgeFor(repo *store.Repo) (Forge, error) {
+	if f := s.Forge(repo.Forge); f != nil {
+		return f, nil
+	}
+	return nil, fmt.Errorf("repository %s is on %s, which is not configured on this server", repo.FullName, forge.Name(repo.Forge))
+}
+
+// addRepo records a repository GitHub announced and queues its first scan.
 func (s *Service) addRepo(ctx context.Context, installation int64, name string) error {
 	r := &store.Repo{FullName: name, InstallationID: installation, DefaultBranch: "main", Plan: billing.None}
-	if info, err := s.GH.Repo(ctx, installation, name); err == nil {
-		if info.DefaultBranch != "" {
-			r.DefaultBranch = info.DefaultBranch
+	if s.GH != nil {
+		if info, err := s.GH.Repo(ctx, installation, name); err == nil {
+			if info.DefaultBranch != "" {
+				r.DefaultBranch = info.DefaultBranch
+			}
+			r.Plan = billing.PlanFor(info.Private, s.DefaultPlan)
 		}
-		r.Plan = billing.PlanFor(info.Private, s.DefaultPlan)
 	}
 	if old, err := s.Store.GetRepo(ctx, name); err == nil {
+		if forge.Name(old.Forge) != forge.GitHub {
+			// The name is the key. An operator registered it for another
+			// host; a webhook must not move it.
+			s.logf("github announced %s, which is registered on %s: left as it is", name, old.Forge)
+			return nil
+		}
 		old.InstallationID, old.DefaultBranch = installation, r.DefaultBranch
 		r = old
 	}
@@ -152,39 +178,119 @@ func (s *Service) addRepo(ctx context.Context, installation int64, name string) 
 	return err
 }
 
-// HandleEvent processes one verified webhook delivery.
-func (s *Service) HandleEvent(ctx context.Context, kind string, body []byte) error {
-	var ev event
-	if err := json.Unmarshal(body, &ev); err != nil {
-		return fmt.Errorf("webhook: %w", err)
+// Register adds a GitLab or Bitbucket repository on an operator's word.
+// Those hosts have no installation event, so nothing else would. The
+// repository must be readable with the configured token; its first scan is
+// queued. Registering it again refreshes its default branch.
+func (s *Service) Register(ctx context.Context, forgeName, name string) (*store.Repo, error) {
+	if forgeName != forge.GitLab && forgeName != forge.Bitbucket {
+		return nil, errors.New("only GitLab and Bitbucket repositories are registered by hand; a GitHub repository appears when the App is installed on it")
 	}
-	switch kind {
-	case "installation":
-		for _, r := range ev.Repositories {
-			var err error
-			if ev.Action == "deleted" {
-				err = s.Store.DeleteRepo(ctx, r.FullName)
-			} else if ev.Action == "created" {
-				err = s.addRepo(ctx, ev.Installation.ID, r.FullName)
-			}
-			if err != nil {
+	f := s.Forge(forgeName)
+	if f == nil {
+		return nil, fmt.Errorf("%s is not configured on this server", forgeName)
+	}
+	name = strings.TrimSuffix(strings.Trim(strings.TrimSpace(name), "/"), ".git")
+	if err := forge.CheckRepoName(name, forgeName == forge.GitLab); err != nil {
+		return nil, err
+	}
+	old, err := s.Store.GetRepo(ctx, name)
+	if err == nil && forge.Name(old.Forge) != forgeName {
+		return nil, fmt.Errorf("%s is already registered on %s; one name can belong to one host", name, forge.Name(old.Forge))
+	}
+	info, err := f.Repo(ctx, 0, name)
+	if err != nil {
+		return nil, fmt.Errorf("%s cannot read %s with the configured token: %w", forgeName, name, err)
+	}
+	if info.DefaultBranch == "" {
+		return nil, fmt.Errorf("%s has no default branch yet", name)
+	}
+	r := &store.Repo{FullName: name, Forge: forgeName, DefaultBranch: info.DefaultBranch, Plan: billing.PlanFor(info.Private, s.DefaultPlan)}
+	if old != nil {
+		old.DefaultBranch = info.DefaultBranch
+		r = old
+	}
+	if err := s.Store.UpsertRepo(ctx, r); err != nil {
+		return nil, err
+	}
+	_, err = s.RequestScan(ctx, name)
+	return r, err
+}
+
+// Unregister removes a repository registered by hand. Records are kept.
+func (s *Service) Unregister(ctx context.Context, name string) error {
+	r, err := s.Store.GetRepo(ctx, name)
+	if err != nil {
+		return err
+	}
+	if forge.Name(r.Forge) == forge.GitHub {
+		return errors.New("a GitHub repository is removed by uninstalling the App from it")
+	}
+	return s.Store.DeleteRepo(ctx, name)
+}
+
+// HandleEvent processes one verified GitHub webhook delivery of the given
+// kind (the X-GitHub-Event header).
+func (s *Service) HandleEvent(ctx context.Context, kind string, body []byte) error {
+	ev, err := github.DecodeEvent(kind, body)
+	if err != nil {
+		return err
+	}
+	return s.Dispatch(ctx, forge.GitHub, *ev)
+}
+
+// Webhook verifies and processes one delivery from the named forge. ok is
+// false when the signature or token did not verify; nothing is done then.
+func (s *Service) Webhook(ctx context.Context, f Forge, forgeName string, secret []byte, header http.Header, body []byte) (ok bool, err error) {
+	if !f.VerifyWebhook(secret, header, body) {
+		return false, nil
+	}
+	evs, err := f.DecodeEvents(header, body)
+	if err != nil {
+		return true, err
+	}
+	for _, ev := range evs {
+		if err := s.Dispatch(ctx, forgeName, ev); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+// known returns the repository an event names, if it is registered and
+// belongs to the forge the event came from. A delivery signed with one
+// host's secret can never act on another host's repository.
+func (s *Service) known(ctx context.Context, forgeName, name string) *store.Repo {
+	repo, err := s.Store.GetRepo(ctx, name)
+	if err != nil || forge.Name(repo.Forge) != forge.Name(forgeName) {
+		return nil
+	}
+	return repo
+}
+
+// Dispatch acts on one decoded event from the named forge.
+func (s *Service) Dispatch(ctx context.Context, forgeName string, ev forge.Event) error {
+	switch ev.Kind {
+	case forge.EventRepos:
+		if forge.Name(forgeName) != forge.GitHub {
+			return nil // only a GitHub App announces repositories
+		}
+		for _, name := range ev.Added {
+			if err := s.addRepo(ctx, ev.Installation, name); err != nil {
 				return err
 			}
 		}
-	case "installation_repositories":
-		for _, r := range ev.RepositoriesAdded {
-			if err := s.addRepo(ctx, ev.Installation.ID, r.FullName); err != nil {
+		for _, name := range ev.Removed {
+			if s.known(ctx, forgeName, name) == nil {
+				continue
+			}
+			if err := s.Store.DeleteRepo(ctx, name); err != nil {
 				return err
 			}
 		}
-		for _, r := range ev.RepositoriesRemoved {
-			if err := s.Store.DeleteRepo(ctx, r.FullName); err != nil {
-				return err
-			}
-		}
-	case "push":
-		repo, err := s.Store.GetRepo(ctx, ev.Repository.FullName)
-		if err != nil {
+	case forge.EventPush:
+		repo := s.known(ctx, forgeName, ev.Repo)
+		if repo == nil {
 			return nil // not installed here
 		}
 		if ev.Ref != "refs/heads/"+repo.DefaultBranch {
@@ -192,44 +298,44 @@ func (s *Service) HandleEvent(ctx context.Context, kind string, body []byte) err
 		}
 		seen := map[string]bool{}
 		var files []string
-		for _, c := range ev.Commits {
-			for _, l := range [][]string{c.Added, c.Modified, c.Removed} {
-				for _, f := range l {
-					if !seen[f] {
-						seen[f] = true
-						files = append(files, f)
-					}
-				}
+		for _, f := range ev.Files {
+			if !seen[f] {
+				seen[f] = true
+				files = append(files, f)
 			}
 		}
-		// A policy change, or a push too large to list, rescans everything.
+		// A policy change, a push too large to list, or a host that does not
+		// list files, rescans everything.
 		if seen[scan.PolicyPath] || len(files) == 0 || len(files) > 300 {
 			files = nil
 		}
 		sort.Strings(files)
-		_, err = s.enqueue(ctx, repo.FullName, store.KindScan, "push-"+ev.After, scanPayload{Files: files})
+		_, err := s.enqueue(ctx, repo.FullName, store.KindScan, "push-"+ev.After, scanPayload{Files: files})
 		return err
-	case "pull_request":
-		repo, err := s.Store.GetRepo(ctx, ev.Repository.FullName)
-		if err != nil {
+	case forge.EventPullRequest:
+		repo := s.known(ctx, forgeName, ev.Repo)
+		if repo == nil {
 			return nil
 		}
-		pr := ev.PullRequest
 		switch ev.Action {
-		case "opened", "synchronize", "reopened":
-			ref := pr.Head.Ref
-			if pr.Head.Repo.FullName != "" && pr.Head.Repo.FullName != repo.FullName {
-				ref = fmt.Sprintf("refs/pull/%d/head", ev.Number)
+		case forge.PRCheck:
+			ref := ev.HeadRef
+			if ev.HeadRepo != "" && ev.HeadRepo != repo.FullName {
+				if ev.ForkRef == "" {
+					s.logf("%s pull request %d comes from a fork, which %s gives no ref for: not checked", repo.FullName, ev.Number, forgeName)
+					return nil
+				}
+				ref = ev.ForkRef
 			}
-			_, err = s.enqueue(ctx, repo.FullName, store.KindPR, fmt.Sprintf("pr-%d-%s", ev.Number, pr.Head.SHA),
-				prPayload{Number: ev.Number, Ref: ref, SHA: pr.Head.SHA, Base: pr.Base.Ref})
+			_, err := s.enqueue(ctx, repo.FullName, store.KindPR, fmt.Sprintf("pr-%d-%s", ev.Number, ev.HeadSHA),
+				prPayload{Number: ev.Number, Ref: ref, SHA: ev.HeadSHA, Base: ev.BaseRef})
 			return err
-		case "closed":
-			if !strings.HasPrefix(pr.Head.Ref, "pledge/") {
+		case forge.PRClosed:
+			if !strings.HasPrefix(ev.HeadRef, "pledge/") {
 				return nil
 			}
 			state := "closed"
-			if pr.Merged {
+			if ev.Merged {
 				state = "merged"
 			}
 			items, err := s.Store.Findings(ctx, repo.FullName)
@@ -361,6 +467,10 @@ func (s *Service) run(ctx context.Context, job *store.Job) (state, note string, 
 	if err != nil {
 		return "", "", fmt.Errorf("repository %s is not installed", job.Repo)
 	}
+	host, err := s.forgeFor(repo)
+	if err != nil {
+		return "", "", err
+	}
 	dir, err := os.MkdirTemp("", "pledge-job-")
 	if err != nil {
 		return "", "", err
@@ -368,21 +478,21 @@ func (s *Service) run(ctx context.Context, job *store.Job) (state, note string, 
 	defer os.RemoveAll(dir)
 	switch job.Kind {
 	case store.KindScan:
-		return s.runScan(ctx, job, repo, dir)
+		return s.runScan(ctx, job, repo, host, dir)
 	case store.KindFix:
-		return s.runFix(ctx, job, repo, dir)
+		return s.runFix(ctx, job, repo, host, dir)
 	case store.KindPR:
-		return s.runPR(ctx, job, repo, dir)
+		return s.runPR(ctx, job, repo, host, dir)
 	}
 	return "", "", fmt.Errorf("unknown job kind %q", job.Kind)
 }
 
 func month(t time.Time) string { return t.UTC().Format("2006-01") }
 
-func (s *Service) runScan(ctx context.Context, job *store.Job, repo *store.Repo, dir string) (string, string, error) {
+func (s *Service) runScan(ctx context.Context, job *store.Job, repo *store.Repo, host Forge, dir string) (string, string, error) {
 	var p scanPayload
 	json.Unmarshal(job.Payload, &p)
-	sha, err := s.GH.Checkout(ctx, repo.InstallationID, repo.FullName, repo.DefaultBranch, dir)
+	sha, err := host.Checkout(ctx, repo.InstallationID, repo.FullName, repo.DefaultBranch, dir)
 	if err != nil {
 		return "", "", err
 	}
@@ -461,13 +571,13 @@ func short(sha string) string {
 	return sha
 }
 
-func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, dir string) (string, string, error) {
+func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, host Forge, dir string) (string, string, error) {
 	var p fixPayload
 	json.Unmarshal(job.Payload, &p)
 	if !billing.Allows(repo.Plan, billing.Fix) {
 		return store.Blocked, billing.Refusal(repo.Plan, billing.Fix), nil
 	}
-	sha, err := s.GH.Checkout(ctx, repo.InstallationID, repo.FullName, repo.DefaultBranch, dir)
+	sha, err := host.Checkout(ctx, repo.InstallationID, repo.FullName, repo.DefaultBranch, dir)
 	if err != nil {
 		return "", "", err
 	}
@@ -511,7 +621,7 @@ func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, 
 	branch := render.Branch(*ep)
 	if out.Status == fix.Fixed || out.Status == fix.Proposed {
 		title := render.PullRequest(out, &record.Record{}, "").Title
-		commitAfter, err = s.GH.PushPatch(ctx, repo.InstallationID, repo.FullName, dir, branch, title, out.Diff)
+		commitAfter, err = host.PushPatch(ctx, repo.InstallationID, repo.FullName, dir, branch, title, out.Diff)
 		if err != nil {
 			return "", "", err
 		}
@@ -544,11 +654,11 @@ func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, 
 	switch out.Status {
 	case fix.Fixed, fix.Proposed:
 		body := render.PullRequest(out, rec, recordURL)
-		pr, err := s.GH.EnsurePR(ctx, repo.InstallationID, repo.FullName, branch, repo.DefaultBranch, body.Title, body.Body, out.Status == fix.Proposed)
+		pr, err := host.EnsurePR(ctx, repo.InstallationID, repo.FullName, branch, repo.DefaultBranch, body.Title, body.Body, out.Status == fix.Proposed)
 		if err != nil {
 			return "", "", err
 		}
-		if err := s.GH.Decorate(ctx, repo.InstallationID, repo.FullName, pr.Number, pol.PullRequests.Labels, pol.PullRequests.Reviewers); err != nil {
+		if err := host.Decorate(ctx, repo.InstallationID, repo.FullName, pr.Number, pol.PullRequests.Labels, pol.PullRequests.Reviewers); err != nil {
 			// A reviewer who cannot be requested must not lose the pull request.
 			s.logf("job %d: labels or reviewers not applied: %v", job.ID, err)
 		}
@@ -559,7 +669,7 @@ func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, 
 		return store.Published, "already meets the policy, record " + rec.ID, nil
 	default:
 		text := render.Issue(out)
-		is, err := s.GH.EnsureIssue(ctx, repo.InstallationID, repo.FullName, text.Title, text.Body)
+		is, err := host.EnsureIssue(ctx, repo.InstallationID, repo.FullName, text.Title, text.Body)
 		if err != nil {
 			return "", "", err
 		}
@@ -573,6 +683,10 @@ func (s *Service) runFix(ctx context.Context, job *store.Job, repo *store.Repo, 
 				it.Finding.Blocker = out.Blocker
 			}
 		})
+		if is.Number == 0 {
+			// The host has no issues: the reason stays on the finding.
+			return store.Blocked, firstLine(out.Blocker) + " (recorded here; " + forge.Name(repo.Forge) + " has no issue tracker to post it to, record " + rec.ID + ")", nil
+		}
 		return store.Blocked, firstLine(out.Blocker) + " (issue " + strconv.Itoa(is.Number) + ")", nil
 	}
 }
@@ -587,15 +701,15 @@ func firstLine(s string) string {
 // runPR scans a pull request's head and its base, and fails the check when the
 // change adds findings. The base branch's policy is used, so a pull request
 // cannot pass by loosening the policy it is judged against.
-func (s *Service) runPR(ctx context.Context, job *store.Job, repo *store.Repo, dir string) (string, string, error) {
+func (s *Service) runPR(ctx context.Context, job *store.Job, repo *store.Repo, host Forge, dir string) (string, string, error) {
 	var p prPayload
 	json.Unmarshal(job.Payload, &p)
 	headDir, baseDir := dir+"/head", dir+"/base"
-	sha, err := s.GH.Checkout(ctx, repo.InstallationID, repo.FullName, p.Ref, headDir)
+	sha, err := host.Checkout(ctx, repo.InstallationID, repo.FullName, p.Ref, headDir)
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := s.GH.Checkout(ctx, repo.InstallationID, repo.FullName, p.Base, baseDir); err != nil {
+	if _, err := host.Checkout(ctx, repo.InstallationID, repo.FullName, p.Base, baseDir); err != nil {
 		return "", "", err
 	}
 	pol, err := s.policyFor(repo, baseDir)
@@ -621,11 +735,31 @@ func (s *Service) runPR(ctx context.Context, job *store.Job, repo *store.Repo, d
 		}
 	}
 	check := render.Check(head.Findings, added)
-	if p.SHA != "" {
+	// The event's commit is what the host shows on the pull request. A host
+	// that sends an abbreviated hash gets the full one that was checked out.
+	if p.SHA != "" && !strings.HasPrefix(sha, p.SHA) {
 		sha = p.SHA
 	}
-	if err := s.GH.Check(ctx, repo.InstallationID, repo.FullName, sha, "Pledge", check.Conclusion, check.Title, check.Summary); err != nil {
+	report := forge.Check{SHA: sha, Name: "Pledge", Conclusion: check.Conclusion, Title: check.Title, Summary: check.Summary, PR: p.Number}
+	if !strings.HasPrefix(p.Ref, "refs/") {
+		report.Ref = p.Ref // the source branch; a fork's head is a ref, not a branch
+	}
+	if s.BaseURL != "" {
+		report.URL = strings.TrimRight(s.BaseURL, "/") + RepoPath(repo.FullName)
+	}
+	if err := host.ReportCheck(ctx, repo.InstallationID, repo.FullName, report); err != nil {
 		return "", "", err
 	}
 	return store.Published, check.Conclusion + ": " + check.Title, nil
+}
+
+// RepoPath is the web path of a repository's page. The page's route has two
+// segments, owner and name, so a GitLab project in a subgroup has the slashes
+// of its group path escaped.
+func RepoPath(fullName string) string {
+	i := strings.LastIndexByte(fullName, '/')
+	if i < 0 {
+		return "/repos/" + url.PathEscape(fullName)
+	}
+	return "/repos/" + url.PathEscape(fullName[:i]) + "/" + url.PathEscape(fullName[i+1:])
 }

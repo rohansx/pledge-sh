@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pledge-dev/pledge/internal/forge"
 )
 
 // Client talks to one GitHub (github.com or GitHub Enterprise Server).
@@ -199,11 +201,7 @@ func (c *Client) api(ctx context.Context, installation int64, method, path strin
 }
 
 // RepoInfo is what Pledge needs to know about a repository.
-type RepoInfo struct {
-	FullName      string `json:"full_name"`
-	DefaultBranch string `json:"default_branch"`
-	Private       bool   `json:"private"`
-}
+type RepoInfo = forge.RepoInfo
 
 // Repo fetches a repository's metadata.
 func (c *Client) Repo(ctx context.Context, installation int64, repo string) (*RepoInfo, error) {
@@ -230,12 +228,7 @@ func (c *Client) InstallationRepos(ctx context.Context, installation int64) ([]R
 }
 
 // PullRequest is an open or closed pull request.
-type PullRequest struct {
-	Number  int    `json:"number"`
-	HTMLURL string `json:"html_url"`
-	State   string `json:"state"`
-	Merged  bool   `json:"merged"`
-}
+type PullRequest = forge.PullRequest
 
 // EnsurePR opens a pull request from head into base, or updates the open one
 // that already exists for head. Running a job twice yields one pull request.
@@ -272,11 +265,7 @@ func (c *Client) Decorate(ctx context.Context, installation int64, repo string, 
 }
 
 // Issue is an issue Pledge opened.
-type Issue struct {
-	Number  int    `json:"number"`
-	HTMLURL string `json:"html_url"`
-	Title   string `json:"title"`
-}
+type Issue = forge.Issue
 
 // EnsureIssue opens an issue, or updates the open one with the same title.
 func (c *Client) EnsureIssue(ctx context.Context, installation int64, repo, title, body string) (*Issue, error) {

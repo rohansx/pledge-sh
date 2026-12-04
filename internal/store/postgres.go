@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS repos (
   full_name text PRIMARY KEY, installation_id bigint NOT NULL DEFAULT 0, default_branch text NOT NULL DEFAULT '',
   head text NOT NULL DEFAULT '', plan text NOT NULL DEFAULT '', auto_fix boolean NOT NULL DEFAULT false,
   policy_yaml text NOT NULL DEFAULT '', scanned_at timestamptz NOT NULL DEFAULT 'epoch');
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS forge text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS policy_versions (
   repo text NOT NULL, version int NOT NULL, yaml text NOT NULL, author text NOT NULL, at timestamptz NOT NULL,
   PRIMARY KEY (repo, version));
@@ -78,18 +79,18 @@ func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 func (p *Postgres) Close() error { return p.db.Close() }
 
 func (p *Postgres) UpsertRepo(ctx context.Context, r *Repo) error {
-	_, err := p.db.ExecContext(ctx, `INSERT INTO repos (full_name, installation_id, default_branch, head, plan, auto_fix, policy_yaml, scanned_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		ON CONFLICT (full_name) DO UPDATE SET installation_id=$2, default_branch=$3, head=$4, plan=$5, auto_fix=$6, policy_yaml=$7, scanned_at=$8`,
-		r.FullName, r.InstallationID, r.DefaultBranch, r.Head, r.Plan, r.AutoFix, r.PolicyYAML, r.ScannedAt.UTC())
+	_, err := p.db.ExecContext(ctx, `INSERT INTO repos (full_name, installation_id, default_branch, head, plan, auto_fix, policy_yaml, scanned_at, forge)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		ON CONFLICT (full_name) DO UPDATE SET installation_id=$2, default_branch=$3, head=$4, plan=$5, auto_fix=$6, policy_yaml=$7, scanned_at=$8, forge=$9`,
+		r.FullName, r.InstallationID, r.DefaultBranch, r.Head, r.Plan, r.AutoFix, r.PolicyYAML, r.ScannedAt.UTC(), r.Forge)
 	return err
 }
 
-const repoCols = `full_name, installation_id, default_branch, head, plan, auto_fix, policy_yaml, scanned_at`
+const repoCols = `full_name, installation_id, default_branch, head, plan, auto_fix, policy_yaml, scanned_at, forge`
 
 func scanRepo(row interface{ Scan(...any) error }) (*Repo, error) {
 	var r Repo
-	err := row.Scan(&r.FullName, &r.InstallationID, &r.DefaultBranch, &r.Head, &r.Plan, &r.AutoFix, &r.PolicyYAML, &r.ScannedAt)
+	err := row.Scan(&r.FullName, &r.InstallationID, &r.DefaultBranch, &r.Head, &r.Plan, &r.AutoFix, &r.PolicyYAML, &r.ScannedAt, &r.Forge)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

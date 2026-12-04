@@ -9,7 +9,16 @@
 <div class="card tile"><b>{{.Total.Recorded}}</b>recorded</div>
 </div>
 {{if .Rows}}<div class="scroll"><table>
-<tr><th>Repository</th><th>Endpoints</th><th>Ready</th><th>Pending</th><th>Blocked</th><th>Last scan</th></tr>
-{{range .Rows}}<tr><td><a href="/repos/{{.Repo.FullName}}">{{.Repo.FullName}}</a></td><td>{{.Total}}</td><td>{{.Counts.Ready}}</td><td>{{.Counts.Pending}}</td><td>{{.Counts.Blocked}}</td><td class="muted">{{ago .Repo.ScannedAt}}</td></tr>{{end}}
-</table></div>{{else}}<p class="card">No repositories yet. Install the GitHub App on a repository and it appears here after its first scan.</p>{{end}}
+<tr><th>Repository</th><th>Host</th><th>Endpoints</th><th>Ready</th><th>Pending</th><th>Blocked</th><th>Last scan</th></tr>
+{{range .Rows}}<tr><td><a href="{{repopath .Repo.FullName}}">{{.Repo.FullName}}</a></td><td class="muted">{{forgename .Repo.Forge}}</td><td>{{.Total}}</td><td>{{.Counts.Ready}}</td><td>{{.Counts.Pending}}</td><td>{{.Counts.Blocked}}</td><td class="muted">{{ago .Repo.ScannedAt}}</td></tr>{{end}}
+</table></div>{{else}}<p class="card">No repositories yet. Install the GitHub App on a repository and it appears here after its first scan.{{if .Forges}} A GitLab or Bitbucket repository is added below.{{end}}</p>{{end}}
+{{if .Forges}}<h2>Add a repository</h2>
+<p class="muted">GitLab and Bitbucket do not announce repositories the way a GitHub App does. Name one the configured access token can read; it is scanned at once. Point the repository's webhook at this server so that later pushes and merge requests are seen.</p>
+{{if .Error}}<p class="err">{{.Error}}</p>{{end}}
+<form class="row" method="post" action="/repos"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<label for="forge" class="muted">Host</label>
+<select id="forge" name="forge">{{$c := .Chosen}}{{range .Forges}}<option value="{{.Name}}"{{if eq .Name $c}} selected{{end}}>{{.Label}} ({{.Hint}})</option>{{end}}</select>
+<label for="repo" class="muted">Repository</label>
+<input id="repo" type="text" name="repo" value="{{.Entered}}" required autocomplete="off" spellcheck="false">
+<button class="primary">Add and scan</button></form>{{end}}
 {{template "foot" .}}

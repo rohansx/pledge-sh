@@ -36,6 +36,25 @@ func suite(t *testing.T, s Store) {
 		t.Fatalf("%+v", rs)
 	}
 
+	// A repository remembers which forge it lives on. One saved without a
+	// forge (every row written before other forges existed) reads back empty,
+	// which means GitHub.
+	if r.Forge != "" {
+		t.Fatalf("forge of a repository saved without one: %q", r.Forge)
+	}
+	if err := s.UpsertRepo(ctx, &Repo{FullName: "grp/sub/proj", Forge: "gitlab", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := s.GetRepo(ctx, "grp/sub/proj"); err != nil || g.Forge != "gitlab" {
+		t.Fatalf("%+v %v", g, err)
+	}
+	if rs, _ := s.ListRepos(ctx); len(rs) != 3 || rs[2].Forge != "gitlab" || rs[0].Forge != "" {
+		t.Fatalf("%+v", rs)
+	}
+	if err := s.DeleteRepo(ctx, "grp/sub/proj"); err != nil {
+		t.Fatal(err)
+	}
+
 	t.Run("policy versions", func(t *testing.T) {
 		v1, err := s.SavePolicy(ctx, "a/b", "version: 1\n", "ann", t0)
 		if err != nil || v1 != 1 {
@@ -219,4 +238,46 @@ func TestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	suite(t, s)
+}
+
+// A database created before repositories had a forge gains the column on the
+// next start, and its rows read back as GitHub's (empty forge).
+func TestPostgresAddsForgeToAnOldSchema(t *testing.T) {
+	dsn := os.Getenv("PLEDGE_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set PLEDGE_TEST_DATABASE_URL to run")
+	}
+	ctx := context.Background()
+	s, err := OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`TRUNCATE repos, policy_versions, findings, jobs, records, usage RESTART IDENTITY`); err != nil {
+		t.Fatal(err)
+	}
+	// Put the table back the way the previous release left it, with a row.
+	if _, err := s.db.Exec(`ALTER TABLE repos DROP COLUMN forge`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO repos (full_name, installation_id, default_branch) VALUES ('old/repo', 9, 'main')`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r, err := s.GetRepo(ctx, "old/repo")
+	if err != nil || r.Forge != "" || r.InstallationID != 9 || r.DefaultBranch != "main" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	r.Forge = "bitbucket"
+	if err := s.UpsertRepo(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ = s.GetRepo(ctx, "old/repo"); r.Forge != "bitbucket" {
+		t.Fatalf("%+v", r)
+	}
+	s.DeleteRepo(ctx, "old/repo")
 }

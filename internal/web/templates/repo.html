@@ -1,7 +1,7 @@
 {{template "head" .}}
 <h1>{{.Repo.FullName}}</h1>
-<p class="muted">Branch {{.Repo.DefaultBranch}}{{if .Repo.Head}} at <code>{{slice .Repo.Head 0 8}}</code>{{end}} · last scan {{ago .Repo.ScannedAt}}</p>
-{{if .Notice}}<p class="note">{{if eq .Notice "scan-queued"}}Scan queued.{{else if eq .Notice "fix-queued"}}Fix queued. A pull request or an issue follows.{{else if eq .Notice "policy-saved"}}Policy saved. Findings were judged again.{{else}}Saved.{{end}}</p>{{end}}
+<p class="muted">{{forgename .Repo.Forge}} · branch {{.Repo.DefaultBranch}}{{if .Repo.Head}} at <code>{{slice .Repo.Head 0 8}}</code>{{end}} · last scan {{ago .Repo.ScannedAt}}</p>
+{{if .Notice}}<p class="note">{{if eq .Notice "scan-queued"}}Scan queued.{{else if eq .Notice "fix-queued"}}Fix queued. A pull request or an issue follows.{{else if eq .Notice "registered"}}Repository added. Its first scan is queued.{{else if eq .Notice "policy-saved"}}Policy saved. Findings were judged again.{{else}}Saved.{{end}}</p>{{end}}
 <div class="tiles">
 <div class="card tile"><b>{{.Counts.Ready}}</b>ready</div>
 <div class="card tile"><b>{{.Counts.Pending}}</b>pending</div>
@@ -9,18 +9,20 @@
 <div class="card tile"><b>{{.Counts.Unverified}}</b>unverified</div>
 </div>
 <div class="row">
-<form class="inline" method="post" action="/repos/{{.Repo.FullName}}/scan"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Scan now</button></form>
-<a class="btn" href="/repos/{{.Repo.FullName}}/policy">Edit policy</a>
-<form class="inline" method="post" action="/repos/{{.Repo.FullName}}/autofix"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="{{if .Repo.AutoFix}}0{{else}}1{{end}}"><button>{{if .Repo.AutoFix}}Stop opening pull requests automatically{{else}}Open pull requests automatically{{end}}</button></form>
-<a class="btn" href="/repos/{{.Repo.FullName}}/export/evidence">Evidence (.zip)</a>
-<a class="btn" href="/repos/{{.Repo.FullName}}/export/cyclonedx">CycloneDX</a>
-<a class="btn" href="/repos/{{.Repo.FullName}}/export/sarif">SARIF</a>
-<a class="btn" href="/repos/{{.Repo.FullName}}/export/csv">CSV</a>
+<form class="inline" method="post" action="{{repopath .Repo.FullName}}/scan"><input type="hidden" name="csrf" value="{{.CSRF}}"><button>Scan now</button></form>
+<a class="btn" href="{{repopath .Repo.FullName}}/policy">Edit policy</a>
+<form class="inline" method="post" action="{{repopath .Repo.FullName}}/autofix"><input type="hidden" name="csrf" value="{{.CSRF}}"><input type="hidden" name="on" value="{{if .Repo.AutoFix}}0{{else}}1{{end}}"><button>{{if .Repo.AutoFix}}Stop opening pull requests automatically{{else}}Open pull requests automatically{{end}}</button></form>
+<a class="btn" href="{{repopath .Repo.FullName}}/export/evidence">Evidence (.zip)</a>
+<a class="btn" href="{{repopath .Repo.FullName}}/export/cyclonedx">CycloneDX</a>
+<a class="btn" href="{{repopath .Repo.FullName}}/export/sarif">SARIF</a>
+<a class="btn" href="{{repopath .Repo.FullName}}/export/csv">CSV</a>
 </div>
-<form class="row" method="post" action="/repos/{{.Repo.FullName}}/plan" style="margin-top:10px"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<form class="row" method="post" action="{{repopath .Repo.FullName}}/plan" style="margin-top:10px"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <label for="plan" class="muted">Plan</label>
 <select id="plan" name="plan">{{$p := .Repo.Plan}}{{range .Plans}}<option value="{{.}}"{{if eq . $p}} selected{{end}}>{{.}}</option>{{end}}</select>
 <button>Set plan</button></form>
+{{if .ByHand}}<form class="row" method="post" action="{{repopath .Repo.FullName}}/remove" style="margin-top:10px"><input type="hidden" name="csrf" value="{{.CSRF}}">
+<button>Remove this repository from Pledge</button><span class="muted">Records are kept. Nothing changes on {{forgename .Repo.Forge}}.</span></form>{{end}}
 <h2>Endpoints</h2>
 {{if .Items}}<div class="scroll"><table>
 <tr><th>Status</th><th>Finding</th><th>Where</th><th>Detail</th><th>Action</th></tr>
@@ -32,7 +34,7 @@
 <td>{{.Finding.Message}}{{if .Finding.Blocker}}<br><span class="muted">{{.Finding.Blocker}}</span>{{end}}</td>
 <td>{{if .PRURL}}<a href="{{.PRURL}}">Pull request {{.PR}}</a> <span class="pill {{.PRState}}">{{.PRState}}</span><br>{{end}}
 {{if .RecordID}}<a href="/records/{{.RecordID}}">Record</a><br>{{end}}
-{{if or (eq (print .Finding.Status) "fixable") (and (eq (print .Finding.Status) "unverified") (eq .Issue 0))}}{{if ne .PRState "open"}}<form class="inline" method="post" action="/repos/{{$r.FullName}}/fix"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="endpoint" value="{{.Finding.Endpoint.ID}}"><button class="primary">{{if eq (print .Finding.Status) "fixable"}}Fix{{else}}Test{{end}}</button></form>{{end}}{{end}}</td>
+{{if or (eq (print .Finding.Status) "fixable") (and (eq (print .Finding.Status) "unverified") (eq .Issue 0))}}{{if ne .PRState "open"}}<form class="inline" method="post" action="{{repopath $r.FullName}}/fix"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="endpoint" value="{{.Finding.Endpoint.ID}}"><button class="primary">{{if eq (print .Finding.Status) "fixable"}}Fix{{else}}Test{{end}}</button></form>{{end}}{{end}}</td>
 </tr>{{end}}
 </table></div>{{else}}<p class="card">No endpoints found yet.</p>{{end}}
 <h2>Recent jobs</h2>

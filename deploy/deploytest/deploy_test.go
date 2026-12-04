@@ -163,7 +163,8 @@ func TestComposeFile(t *testing.T) {
 	// No secret has a default value in the file.
 	for _, line := range strings.Split(string(raw), "\n") {
 		for _, k := range []string{"ADMIN_TOKEN", "WEBHOOK_SECRET", "POSTGRES_PASSWORD:"} {
-			if strings.Contains(line, k) && strings.Contains(line, ":-") {
+			// An empty default (":-}") only makes the setting optional.
+			if strings.Contains(line, k) && strings.Contains(line, ":-") && !strings.Contains(line, ":-}") {
 				t.Errorf("secret with a default: %s", line)
 			}
 		}

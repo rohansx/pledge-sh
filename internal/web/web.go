@@ -1,4 +1,4 @@
-// Package web serves the webhook endpoint, the status pages, the policy
+// Package web serves the webhook endpoints, the status pages, the policy
 // editor, pledge records and evidence exports.
 package web
 
@@ -24,6 +24,7 @@ import (
 	"github.com/pledge-dev/pledge/internal/billing"
 	"github.com/pledge-dev/pledge/internal/export"
 	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/forge"
 	"github.com/pledge-dev/pledge/internal/github"
 	"github.com/pledge-dev/pledge/internal/orchestrator"
 	"github.com/pledge-dev/pledge/internal/policy"
@@ -48,7 +49,17 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 		}
 		return t.UTC().Format("2006-01-02 15:04 UTC")
 	},
-	"join": strings.Join,
+	"join":     strings.Join,
+	"repopath": orchestrator.RepoPath,
+	"forgename": func(name string) string {
+		switch forge.Name(name) {
+		case forge.GitLab:
+			return "GitLab"
+		case forge.Bitbucket:
+			return "Bitbucket"
+		}
+		return "GitHub"
+	},
 }).ParseFS(templateFS, "templates/*.html"))
 
 // Server is the HTTP front end.
@@ -57,6 +68,11 @@ type Server struct {
 	Store store.Store
 	// WebhookSecret authenticates GitHub deliveries.
 	WebhookSecret []byte
+	// GitLabWebhookSecret and BitbucketWebhookSecret authenticate deliveries
+	// from those hosts. While one is empty, or its host is not configured on
+	// Svc, that host's endpoint answers 404.
+	GitLabWebhookSecret    []byte
+	BitbucketWebhookSecret []byte
 	// AdminToken signs people in. Empty disables every page that needs it.
 	AdminToken string
 	// Signer's public key is published at /keys so anyone can check a record.
@@ -87,6 +103,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
 	mux.HandleFunc("POST /webhooks/github", s.webhook)
+	mux.HandleFunc("POST /webhooks/gitlab", s.forgeWebhook(forge.GitLab, s.GitLabWebhookSecret))
+	mux.HandleFunc("POST /webhooks/bitbucket", s.forgeWebhook(forge.Bitbucket, s.BitbucketWebhookSecret))
+	mux.HandleFunc("POST /repos", s.auth(s.postRegister))
+	mux.HandleFunc("POST /repos/{owner}/{name}/remove", s.auth(s.postRemove))
 	mux.HandleFunc("GET /records/{id}", s.recordPage)
 	mux.HandleFunc("GET /keys", s.keys)
 	mux.HandleFunc("GET /login", s.loginPage)
@@ -127,6 +147,34 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// forgeWebhook receives deliveries from GitLab or Bitbucket. The host's own
+// client verifies the delivery (a token or an HMAC, by host) before anything
+// in the body is read, and events act only on that host's repositories.
+func (s *Server) forgeWebhook(name string, secret []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f := s.Svc.Forge(name)
+		if f == nil || len(secret) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 25<<20))
+		if err != nil {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		ok, err := s.Svc.Webhook(r.Context(), f, name, secret, r.Header, body)
+		if !ok {
+			http.Error(w, "bad signature", http.StatusUnauthorized)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}
 }
 
 // Sessions are a signed expiry time; there is one operator role.
@@ -222,6 +270,10 @@ func findingsOf(items []store.Item) []finding.Finding {
 }
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request, csrf string) {
+	s.showIndex(w, r, csrf, nil)
+}
+
+func (s *Server) showIndex(w http.ResponseWriter, r *http.Request, csrf string, extra map[string]any) {
 	repos, err := s.Store.ListRepos(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), 500)
@@ -239,7 +291,51 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request, csrf string) {
 		total.Unverified += c.Unverified
 		total.Recorded += c.Recorded
 	}
-	s.render(w, "index.html", map[string]any{"Title": "Repositories", "Rows": rows, "Total": total, "CSRF": csrf})
+	data := map[string]any{"Title": "Repositories", "Rows": rows, "Total": total, "CSRF": csrf, "Forges": s.registrable()}
+	for k, v := range extra {
+		data[k] = v
+	}
+	s.render(w, "index.html", data)
+}
+
+type forgeOption struct{ Name, Label, Hint string }
+
+// registrable lists the hosts a repository can be registered on by hand.
+func (s *Server) registrable() []forgeOption {
+	var out []forgeOption
+	if s.Svc.Forge(forge.GitLab) != nil {
+		out = append(out, forgeOption{forge.GitLab, "GitLab", "group/project"})
+	}
+	if s.Svc.Forge(forge.Bitbucket) != nil {
+		out = append(out, forgeOption{forge.Bitbucket, "Bitbucket", "workspace/repository"})
+	}
+	return out
+}
+
+// postRegister adds a GitLab or Bitbucket repository. Those hosts send no
+// installation event, so an operator names the repository here.
+func (s *Server) postRegister(w http.ResponseWriter, r *http.Request, csrf string) {
+	name, host := strings.TrimSpace(r.FormValue("repo")), r.FormValue("forge")
+	rp, err := s.Svc.Register(r.Context(), host, name)
+	if err != nil {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		s.showIndex(w, r, csrf, map[string]any{"Error": err.Error(), "Entered": name, "Chosen": host})
+		return
+	}
+	back(w, r, rp, "registered")
+}
+
+// postRemove removes a repository that was registered by hand.
+func (s *Server) postRemove(w http.ResponseWriter, r *http.Request, _ string) {
+	rp, ok := s.repo(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Svc.Unregister(r.Context(), rp.FullName); err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) repo(w http.ResponseWriter, r *http.Request) (*store.Repo, bool) {
@@ -261,11 +357,12 @@ func (s *Server) repoPage(w http.ResponseWriter, r *http.Request, csrf string) {
 	usage, _ := s.Store.GetUsage(r.Context(), rp.FullName, s.now().UTC().Format("2006-01"))
 	s.render(w, "repo.html", map[string]any{"Title": rp.FullName, "Repo": rp, "Items": items, "Jobs": jobs,
 		"Counts": scan.Count(findingsOf(items)), "Usage": usage,
-		"Plans": []string{billing.None, billing.Team, billing.Enterprise, billing.OpenSource}, "CSRF": csrf, "Notice": r.URL.Query().Get("notice")})
+		"Plans": []string{billing.None, billing.Team, billing.Enterprise, billing.OpenSource}, "CSRF": csrf, "Notice": r.URL.Query().Get("notice"),
+		"ByHand": forge.Name(rp.Forge) != forge.GitHub})
 }
 
 func back(w http.ResponseWriter, r *http.Request, rp *store.Repo, notice string) {
-	http.Redirect(w, r, "/repos/"+rp.FullName+"?notice="+notice, http.StatusSeeOther)
+	http.Redirect(w, r, orchestrator.RepoPath(rp.FullName)+"?notice="+notice, http.StatusSeeOther)
 }
 
 func (s *Server) postScan(w http.ResponseWriter, r *http.Request, _ string) {

@@ -41,6 +41,20 @@ spec:
               value: {{ .Values.github.apiURL | quote }}
             - name: PLEDGE_GITHUB_URL
               value: {{ .Values.github.url | quote }}
+            - name: PLEDGE_GITLAB_URL
+              value: {{ .Values.gitlab.url | quote }}
+            - name: PLEDGE_GITLAB_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: gitlab-token, optional: true }
+            - name: PLEDGE_GITLAB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: gitlab-webhook-secret, optional: true }
+            - name: PLEDGE_BITBUCKET_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: bitbucket-token, optional: true }
+            - name: PLEDGE_BITBUCKET_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.existingSecret }}, key: bitbucket-webhook-secret, optional: true }
             - name: PLEDGE_GITHUB_PRIVATE_KEY_FILE
               value: /etc/pledge/github-app-key
             - name: PLEDGE_GITHUB_WEBHOOK_SECRET
