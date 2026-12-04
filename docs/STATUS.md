@@ -4,9 +4,9 @@ Last updated 4 December 2026. "Verified" below means a test in this repository r
 
 ## Evaluation set
 
-`pledge eval` runs 108 cases: 84 on 71 real repositories pinned by commit, and 24 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 70 cases expect a fix; 38 expect something else (19 blocked, 14 unverified, 5 ready).
+`pledge eval` runs 138 cases: 104 on 86 real repositories pinned by commit, and 34 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 83 cases expect a fix; 55 expect something else (33 blocked, 15 unverified, 7 ready).
 
-Last full run, all 108 in one go (4 December 2026): **108 of 108 correct, 0 unsafe**, with no model configured (recipes and deterministic tracing only).
+Last full run, all 138 in one go (4 December 2026): **138 of 138 correct, 0 unsafe**, with no model configured (recipes and deterministic tracing only). The 30 cases added on 4 December (19 SSH user-key and client-config, 11 outbound Java, Rust and Envoy) had their expectations written before the engine ran; 4 disagreed on the first run, 3 were engine bugs fixed with tests, and one expectation was corrected with the reason recorded in the case.
 
 How the expectations were written matters more than the score:
 
