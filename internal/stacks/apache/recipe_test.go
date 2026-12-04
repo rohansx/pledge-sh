@@ -264,3 +264,80 @@ func TestSameArmListsStayOneEndpoint(t *testing.T) {
 		t.Fatalf("%v %+v", err, eps)
 	}
 }
+
+// A classical list alone in an arm whose condition tests a version is gated
+// on purpose even when no sibling arm lists the hybrid: the condition picks
+// hosts by release, and nothing says those hosts have ML-KEM.
+func TestLoneVersionGatedArmIsBlocked(t *testing.T) {
+	const conf = "<IfModule ssl_module>\n" +
+		"    SSLProtocol -all +TLSv1.2 +TLSv1.3\n" +
+		"{% if ansible_distribution_version is version('24.04', '<=') %}\n" +
+		"    SSLOpenSSLConfCmd Curves X25519:prime256v1\n" +
+		"{% endif %}\n" +
+		"</IfModule>\n"
+	dir := writeTree(t, map[string]string{"conf/tls.conf": conf})
+	r := repo.Open(dir)
+	eps, err := Stack{}.Detect(r)
+	if err != nil || len(eps) != 1 {
+		t.Fatalf("%v %+v", err, eps)
+	}
+	var bl *stack.Blocked
+	if _, err := (Stack{}).Fix(r, eps[0], kxFor(t, policy.Aligned), stack.FixContext{}); !errors.As(err, &bl) ||
+		!strings.Contains(bl.Reason, "version('24.04', '<=')") {
+		t.Fatalf("want a blocker naming the version test, got %v", err)
+	}
+	if read(t, dir, "conf/tls.conf") != conf {
+		t.Fatal("the gated arm was edited")
+	}
+
+	// A condition that tests no version leaves the list fixable.
+	plain := strings.Replace(conf, "ansible_distribution_version is version('24.04', '<=')", "apache_tls_enabled", 1)
+	dir = writeTree(t, map[string]string{"conf/tls.conf": plain})
+	r = repo.Open(dir)
+	eps, _ = Stack{}.Detect(r)
+	if _, err := (Stack{}).Fix(r, eps[0], kxFor(t, policy.Aligned), stack.FixContext{}); err != nil {
+		t.Fatalf("ungated list: %v", err)
+	}
+}
+
+// Each arm is judged with the SSLProtocol of its own arm, and a protocol
+// change for one arm edits that arm's directive, not the last one in the file.
+func TestArmUsesItsOwnSSLProtocol(t *testing.T) {
+	const conf = "<IfModule ssl_module>\n" +
+		"{% if legacy_clients %}\n" +
+		"    SSLProtocol -all +TLSv1.2\n" +
+		"    SSLOpenSSLConfCmd Curves X25519:prime256v1\n" +
+		"{% else %}\n" +
+		"    SSLProtocol -all +TLSv1.2 +TLSv1.3\n" +
+		"    SSLOpenSSLConfCmd Curves X25519:secp384r1\n" +
+		"{% endif %}\n" +
+		"</IfModule>\n"
+	dir := writeTree(t, map[string]string{"conf/tls.conf": conf})
+	r := repo.Open(dir)
+	eps, err := Stack{}.Detect(r)
+	if err != nil || len(eps) != 2 {
+		t.Fatalf("%v %+v", err, eps)
+	}
+	var legacy finding.Endpoint
+	for _, e := range eps {
+		if e.Line == 4 {
+			legacy = e
+		}
+	}
+	if legacy.TLS13 {
+		t.Fatalf("the legacy arm allows TLS 1.3 only in the other arm: %+v", legacy)
+	}
+	for _, src := range legacy.Sources {
+		if src.Role == "tls_versions" && src.Line != 3 {
+			t.Fatalf("legacy arm reads SSLProtocol at line %d, want 3", src.Line)
+		}
+	}
+	if _, err := (Stack{}).Fix(r, legacy, kxFor(t, policy.Aligned), stack.FixContext{}); err != nil {
+		t.Fatal(err)
+	}
+	got := read(t, dir, "conf/tls.conf")
+	if !strings.Contains(got, "{% if legacy_clients %}\n    SSLProtocol -all +TLSv1.2 +TLSv1.3\n") ||
+		!strings.Contains(got, "{% else %}\n    SSLProtocol -all +TLSv1.2 +TLSv1.3\n    SSLOpenSSLConfCmd Curves X25519:secp384r1\n") {
+		t.Fatalf("the protocol edit must land in the legacy arm only:\n%s", got)
+	}
+}

@@ -329,6 +329,12 @@ type site struct {
 	gated string
 }
 
+// versionTest matches a template condition that compares a version or a
+// release: Ansible's version test, or a comparison involving a name that
+// says version or release (grains.osmajorrelease, ansible_distribution_version,
+// openssl_version).
+var versionTest = regexp.MustCompile(`(?i)\bversion\s*\(|\bis\s+version\b|(version|release|_ver)\w*\b[^%]*?(<=|>=|==|!=|<|>)|(<=|>=|==|!=|<|>)[^%]*?\w*(version|release|_ver)`)
+
 // armOf describes the arm of the conditional that separates a from b.
 func armOf(a, b *Directive) (AltArm, AltArm) {
 	for _, x := range a.Alt {
@@ -454,6 +460,22 @@ func scan(r *repo.Repo) (*tree, []*site) {
 			}
 		}
 	}
+	// A classical list alone in an arm whose condition tests a version is
+	// gated too: the condition picks hosts by release, and nothing in the
+	// repository says those hosts have ML-KEM.
+	for _, s := range sites {
+		if s.d == nil || s.gated != "" || s.ep.Templated || listsHybrid(s.ep) {
+			continue
+		}
+		for _, a := range s.d.Alt {
+			if versionTest.MatchString(a.Cond) {
+				s.gated = fmt.Sprintf("This list is inside a template conditional that tests a version (`%s`, line %d). "+
+					"The condition selects hosts by release, and on a release whose OpenSSL has no ML-KEM a hybrid group stops httpd. "+
+					"Nothing in the repository says the hosts this arm renders for can take the hybrid, so the list is left as it is.", a.Cond, a.Line)
+				break
+			}
+		}
+	}
 	sort.SliceStable(sites, func(i, j int) bool {
 		if sites[i].ep.File != sites[j].ep.File {
 			return sites[i].ep.File < sites[j].ep.File
@@ -546,7 +568,10 @@ func (t *tree) fill(s *site, dfs []*image.Dockerfile) {
 	seenProto := map[*Directive]bool{}
 	lowest := -1
 	for _, sc := range scopes {
-		p, ok := t.effective(sc.f, sc.vhost, isProtocol, map[string]bool{})
+		// An SSLProtocol in another arm of a template conditional never sits
+		// in the same rendered file as this list.
+		ownArm := func(d *Directive) bool { return isProtocol(d) && (s.d == nil || !Exclusive(d, s.d)) }
+		p, ok := t.effective(sc.f, sc.vhost, ownArm, map[string]bool{})
 		if !ok {
 			continue
 		}
