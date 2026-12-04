@@ -138,7 +138,11 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		return nil, err
 	}
 	ed := &editor{r: r, edits: map[string][]edit{}}
+	outbound := s.ep.Direction == finding.Outbound
 	ch := &stack.Change{Notes: []string{extractNote}}
+	if outbound {
+		ch.Notes = []string{extractClientNote}
+	}
 	switch s.kind {
 	case "native":
 		return nil, &stack.Blocked{Reason: fmt.Sprintf("%s uses the TLS library of the platform it runs on (OpenSSL on Linux) and has no setting for key exchange groups; what is negotiated is decided by the OpenSSL in the deployed image, which this manifest does not choose.", s.ep.Name)}
@@ -147,8 +151,12 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 			return nil, err
 		}
 	default:
+		blocker := defaultsBlocker
+		if outbound {
+			blocker = clientDefaultsBlocker
+		}
 		if fc.Attempt > 1 {
-			if b := defaultsBlocker(fc.LastReport, kx, s, true); b != nil {
+			if b := blocker(fc.LastReport, kx, s, true); b != nil {
 				return nil, b
 			}
 		}
@@ -156,7 +164,7 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 			return nil, err
 		}
 		if len(ed.edits) == 0 {
-			if b := defaultsBlocker(fc.Baseline, kx, s, false); b != nil {
+			if b := blocker(fc.Baseline, kx, s, false); b != nil {
 				return nil, b
 			}
 		}
@@ -169,7 +177,50 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		return nil, &stack.NoChange{Reason: "the configuration already calls for the hybrid"}
 	}
 	ch.Files, ch.Steps = files, ed.steps
+	if outbound {
+		// For a client it is servers, not clients, that can go out of reach.
+		ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+		ch.Notes = append(ch.Notes, stack.OutboundNote)
+	}
 	return ch, nil
+}
+
+// extractClientNote is extractNote for an outbound endpoint.
+const extractClientNote = "Pledge did not build this crate. The client tests ran with a minimal rustls client built from the same rustls release, provider features and group list (see the rig notes), so they show what rustls offers with this configuration, not that the program still compiles and runs. Build it with the change and run your own tests."
+
+// clientDefaultsBlocker is defaultsBlocker for an outbound endpoint, read
+// from the client suite: the client offers and negotiates the hybrid (C1
+// and C2 pass) but the provider's default list offers more than the
+// profile allows, and no Cargo feature narrows it.
+func clientDefaultsBlocker(rep *harness.Report, kx policy.KX, s *site, edited bool) *stack.Blocked {
+	if rep == nil || rep.Pass || !harness.IsClientReport(rep) {
+		return nil
+	}
+	c1, _ := rep.Test("C1")
+	c2, _ := rep.Test("C2")
+	if !c1.Pass || !c2.Pass {
+		return nil
+	}
+	var failed, want []string
+	for _, t := range rep.Tests {
+		if !t.Pass && !t.Skipped {
+			failed = append(failed, fmt.Sprintf("%s (%s) expected %s, observed %s", t.ID, t.Name, t.Expected, t.Observed))
+		}
+	}
+	for _, g := range kx.Groups() {
+		if n, ok := rustConst(g.String()); ok {
+			want = append(want, n)
+		}
+	}
+	how := "rustls " + s.resolved + " on aws-lc-rs"
+	tried := []string{"ran the client tests against the unchanged configuration"}
+	if edited {
+		how = "With the manifest change applied, rustls on aws-lc-rs"
+		tried = []string{"applied the manifest change (rustls on aws-lc-rs, hybrid preferred) and ran the client tests"}
+	}
+	reason := fmt.Sprintf("%s offers X25519MLKEM768 first and negotiates it (C1 and C2 pass), but the %s profile is not met: %s. The provider's default group list also offers X25519, P-256 and P-384, and no Cargo feature narrows it. rustls meets the profile only with a `CryptoProvider` whose `kx_groups` is %s, passed to `ClientConfig::builder_with_provider` where the client configuration is built; that is a change to this crate's code, not to `%s`. Once the list is written in code, Pledge tests that list. Otherwise the remaining groups have to be allowed as exceptions in the policy.",
+		how, kx.Profile, strings.Join(failed, "; "), strings.Join(want, ", "), s.manifest)
+	return &stack.Blocked{Reason: reason, Tried: tried}
 }
 
 func (s *site) fixManifest(ed *editor, ch *stack.Change, kx policy.KX) error {
@@ -265,11 +316,19 @@ func (s *site) fixKX(ed *editor, ch *stack.Change, kx policy.KX) error {
 		plain = append(plain, n)
 	}
 	next := strings.Join(items, ", ")
+	start, end := s.valStart+leading(s.data[s.valStart:s.valEnd]), s.valEnd-trailing(s.data[s.valStart:s.valEnd])
 	if strings.Contains(ep.GroupsRaw, "\n") {
-		return &stack.Unresolved{File: ep.File, Line: ep.Line, Expr: ep.GroupsRaw, Reason: "the group list spans several lines with its own layout"}
+		text, ok := oneGroupPerLine(string(s.data[s.valStart:s.valEnd]), len(ep.Groups), items)
+		if !ok {
+			return &stack.Unresolved{File: ep.File, Line: ep.Line, Expr: ep.GroupsRaw, Reason: "the group list spans several lines with its own layout"}
+		}
+		next, start, end = text, s.valStart, s.valEnd
+		if text == string(s.data[s.valStart:s.valEnd]) {
+			next = ep.GroupsRaw // nothing to change
+		}
 	}
 	if next != ep.GroupsRaw {
-		ed.add(ep.File, s.valStart+leading(s.data[s.valStart:s.valEnd]), s.valEnd-trailing(s.data[s.valStart:s.valEnd]), next,
+		ed.add(ep.File, start, end, next,
 			fmt.Sprintf("Set `kx_groups` in `%s` line %d to `%s` (was `%s`).", ep.File, ep.Line, strings.Join(plain, ", "), strings.Join(ep.Groups, ", ")))
 		ch.Summary = fmt.Sprintf("Offer X25519MLKEM768 first in the key exchange groups of %s.", ep.File)
 		for _, g := range ep.Groups {
@@ -290,6 +349,36 @@ func (s *site) fixKX(ed *editor, ch *stack.Change, kx policy.KX) error {
 		}
 	}
 	return nil
+}
+
+// oneGroupPerLine renders items in the layout of raw, the text between the
+// brackets of a list written one group per line. It reports false for any
+// other layout.
+func oneGroupPerLine(raw string, n int, items []string) (string, bool) {
+	lines := strings.Split(raw, "\n")
+	if len(lines) != n+2 || strings.TrimSpace(lines[0]) != "" || strings.TrimSpace(lines[len(lines)-1]) != "" {
+		return "", false
+	}
+	body := lines[1 : len(lines)-1]
+	first := body[0]
+	indent := first[:len(first)-len(strings.TrimLeft(first, " \t"))]
+	trailingComma := strings.HasSuffix(strings.TrimSpace(body[len(body)-1]), ",")
+	for i, l := range body {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.Contains(strings.TrimSuffix(t, ","), ",") || (i < len(body)-1 && !strings.HasSuffix(t, ",")) {
+			return "", false
+		}
+	}
+	var b strings.Builder
+	b.WriteString(lines[0])
+	for i, it := range items {
+		b.WriteString("\n" + indent + it)
+		if i < len(items)-1 || trailingComma {
+			b.WriteString(",")
+		}
+	}
+	b.WriteString("\n" + lines[len(lines)-1])
+	return b.String(), true
 }
 
 func leading(b []byte) int {

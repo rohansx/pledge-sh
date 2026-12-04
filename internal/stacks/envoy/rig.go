@@ -139,14 +139,12 @@ func sni(chain *yaml.Node) string {
 //	full     the repository's bootstrap, started as written on a stock image
 //	extract  a minimal listener carrying the endpoint's tls_params
 //
-// Upstream (client) contexts have no rig: the harness tests servers.
+// An upstream (client) context is judged by the client suite instead: see
+// clientRigs.
 func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 	s, err := findSite(r, ep.ID)
 	if err != nil {
 		return nil, err
-	}
-	if s.ep.Direction == finding.Outbound {
-		return nil, &stack.ErrNoRig{Reason: "this is an upstream (client) TLS context. The handshake harness tests servers, so what Envoy offers as a client cannot be measured yet."}
 	}
 	img := DefaultImage
 	if s.image != "" {
@@ -155,6 +153,9 @@ func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 	if t := ep.Attrs["test_image"]; t != "" {
 		// The customer (or a test) names the image this configuration runs on.
 		img = t
+	}
+	if s.ep.Direction == finding.Outbound {
+		return s.clientRigs(img)
 	}
 	var rigs []*stack.Rig
 

@@ -51,7 +51,9 @@ type site struct {
 	// val is the byte range of the group list (or protocol list).
 	valStart, valEnd int
 	// proto is the jdk.tls.server.protocols setting that applies, if any.
-	proto    *flag
+	proto *flag
+	// cproto is the jdk.tls.client.protocols setting beside it, if any.
+	cproto   *flag
 	disabled string // jdk.tls.disabledAlgorithms value, for security files
 	df       *image.Dockerfile
 	major    int
@@ -116,6 +118,55 @@ func (s *site) setProtocols(f *flag) {
 	}
 }
 
+// outboundTwin returns the outbound side of a JVM-wide site: the same
+// setting, judged on what the JVM offers when it connects.
+// jdk.tls.client.protocols, not the server protocols, bounds the versions.
+func (s *site) outboundTwin(why string) *site {
+	t := *s
+	t.ep.Attrs = map[string]string{}
+	for k, v := range s.ep.Attrs {
+		t.ep.Attrs[k] = v
+	}
+	t.ep.Sources = append([]finding.Source{}, s.ep.Sources...)
+	t.ep.ID = finding.MakeID("java", s.ep.File, s.ep.ID+"#outbound")
+	t.ep.TLS13, t.ep.MinTLS = true, ""
+	t.proto = nil // jdk.tls.server.protocols does not bound the JVM's own connections
+	if s.proto != nil {
+		var kept []finding.Source
+		for _, src := range t.ep.Sources {
+			if src.Role != "tls_versions" {
+				kept = append(kept, src)
+			}
+		}
+		t.ep.Sources = kept
+	}
+	t.outbound(why)
+	return &t
+}
+
+func (s *site) outbound(why string) {
+	ep := &s.ep
+	ep.Direction = finding.Outbound
+	ep.Attrs["direction"] = why
+	f := s.cproto
+	if f == nil || f.templated {
+		return
+	}
+	ep.Sources = append(ep.Sources, finding.Source{Role: "tls_versions", File: ep.File, Line: repo.LineOf(s.data, f.start), Text: propClient + "=" + f.value})
+	ep.TLS13 = false
+	var versions []string
+	for _, v := range strings.Split(f.value, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			versions = append(versions, v)
+			ep.TLS13 = ep.TLS13 || v == "TLSv1.3"
+		}
+	}
+	sort.Strings(versions)
+	if len(versions) > 0 {
+		ep.MinTLS = versions[0]
+	}
+}
+
 func flagSites(rel string, data []byte, style byte) []*site {
 	masked := mask(data, style)
 	groups := findFlags(masked, propGroups)
@@ -131,6 +182,10 @@ func flagSites(rel string, data []byte, style byte) []*site {
 		}
 		for _, c := range findFlags(masked, propClient, propHTTPS) {
 			s.ep.Attrs["client_protocols"] = c.value
+			if c.name == propClient {
+				c := c
+				s.cproto = &c
+			}
 		}
 		sites = append(sites, s)
 	}
@@ -231,12 +286,16 @@ func sourceSites(rel string, data []byte) []*site {
 	t := lex(data)
 	var sites []*site
 	nSet, nParams := 0, 0
-	var proto *flag
+	var proto, cproto *flag
 	for i := 0; i+3 < len(t); i++ {
 		if t[i].is(tIdent, "setProperty") && t[i+1].is(tPunct, "(") && t[i+2].kind == tString && t[i+2].text == propServer && t[i+3].is(tPunct, ",") && i+4 < len(t) && t[i+4].kind == tString {
 			proto = &flag{name: propServer, value: t[i+4].text, start: t[i+4].start + 1, end: t[i+4].end - 1}
 		}
+		if t[i].is(tIdent, "setProperty") && t[i+1].is(tPunct, "(") && t[i+2].kind == tString && t[i+2].text == propClient && t[i+3].is(tPunct, ",") && i+4 < len(t) && t[i+4].kind == tString {
+			cproto = &flag{name: propClient, value: t[i+4].text, start: t[i+4].start + 1, end: t[i+4].end - 1}
+		}
 	}
+	paramsOut, paramsWhy := fileDirection(t)
 	for i := 0; i+3 < len(t); i++ {
 		switch {
 		case t[i].is(tIdent, "setProperty") && t[i+1].is(tPunct, "(") && t[i+2].kind == tString && t[i+2].text == propGroups && t[i+3].is(tPunct, ","):
@@ -253,6 +312,10 @@ func sourceSites(rel string, data []byte) []*site {
 			if proto != nil {
 				s.setProtocols(proto)
 			}
+			if cproto != nil {
+				s.cproto = cproto
+				s.ep.Attrs["client_protocols"] = cproto.value
+			}
 			sites = append(sites, s)
 		case i > 0 && t[i-1].is(tPunct, ".") && t[i].is(tIdent, "setNamedGroups") && t[i+1].is(tPunct, "("):
 			closeIdx := closing(t, i+1)
@@ -264,6 +327,12 @@ func sourceSites(rel string, data []byte) []*site {
 			s.ep.Direction = ""
 			delete(s.ep.Attrs, "scope")
 			s.ep.Attrs["direction"] = "undetermined: setNamedGroups configures one SSLParameters object; the call does not show whether it is used by a server or a client"
+			if paramsOut {
+				s.ep.Direction = finding.Outbound
+			}
+			if paramsWhy != "" {
+				s.ep.Attrs["direction"] = paramsWhy
+			}
 			var names []string
 			first, last := -1, -1
 			for k := i + 2; k < closeIdx; k++ {
@@ -285,6 +354,28 @@ func sourceSites(rel string, data []byte) []*site {
 		}
 	}
 	return sites
+}
+
+// copiesModule returns the one Java Dockerfile that copies the endpoint's
+// top-level module (for example a build output under life-api/), for an
+// image built from the repository root by a Dockerfile kept elsewhere.
+func copiesModule(dfs []*image.Dockerfile, file string) *image.Dockerfile {
+	seg, _, ok := strings.Cut(file, "/")
+	if !ok {
+		return nil
+	}
+	var found *image.Dockerfile
+	for _, df := range dfs {
+		for _, c := range df.Copies {
+			if strings.HasPrefix(c, seg+"/") || strings.Contains(c, "/"+seg+"/") {
+				if found != nil && found != df {
+					return nil
+				}
+				found = df
+			}
+		}
+	}
+	return found
 }
 
 func upTree(r *repo.Repo, dir string, names ...string) string {
@@ -360,6 +451,9 @@ func (s *site) versions(r *repo.Repo, javaDFs []*image.Dockerfile) {
 		}
 	} else {
 		df = image.Nearest(javaDFs, ep.File)
+		if df == nil {
+			df = copiesModule(javaDFs, ep.File)
+		}
 	}
 	if df != nil {
 		s.df = df
@@ -458,8 +552,28 @@ func scan(r *repo.Repo) []*site {
 			sites = append(sites, flagSites(rel, data, style)...)
 		}
 	}
+	ev := jvmEvidence{}
+	if len(sites) > 0 {
+		ev = readEvidence(r)
+	}
 	for _, s := range sites {
 		s.versions(r, javaDFs)
+		if ev.provider != "" {
+			s.ep.Attrs["jsse_provider"] = ev.provider
+		}
+	}
+	// A JVM-wide group list also governs the connections the JVM opens.
+	// When the repository opens TLS connections, the setting is listed a
+	// second time as an outbound endpoint, judged by the client suite.
+	if why := ev.jvmOutbound(); why != "" {
+		var twins []*site
+		for _, s := range sites {
+			if s.kind != kFlag && s.kind != kSetProp {
+				continue
+			}
+			twins = append(twins, s.outboundTwin(why))
+		}
+		sites = append(sites, twins...)
 	}
 	sort.SliceStable(sites, func(i, j int) bool {
 		if sites[i].ep.File != sites[j].ep.File {

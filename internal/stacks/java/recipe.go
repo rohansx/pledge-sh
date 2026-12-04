@@ -161,8 +161,10 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	ch := &stack.Change{}
 	file := s.ep.File
 
-	// Prerequisite: a JDK with the hybrid group.
-	if s.kind != kParams {
+	// Prerequisite: a JDK with the hybrid group. SSLParameters.setNamedGroups
+	// silently drops names the JDK does not know, so it needs one as much as
+	// the properties do.
+	{
 		if has, known, source := s.hasHybrid(fc); known && !has {
 			what := "X25519MLKEM768 is not among the named groups of " + source
 			if s.df == nil {
@@ -218,6 +220,20 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		}
 	}
 
+	// An outbound endpoint: jdk.tls.client.protocols bounds what it offers.
+	if p := s.cproto; p != nil && !p.templated && s.ep.Direction == finding.Outbound {
+		want := p.value
+		if !s.ep.TLS13 {
+			want = strings.TrimRight(strings.TrimSpace(want), ",") + ",TLSv1.3"
+		}
+		if kx.TLS12 == "disable" {
+			want = "TLSv1.3"
+		}
+		if want != p.value {
+			ed.add(file, p.start, p.end, want, fmt.Sprintf("Set `%s` to `%s` in `%s` (was `%s`).", propClient, want, file, p.value))
+		}
+	}
+
 	files, err := ed.flush()
 	if err != nil {
 		return nil, err
@@ -232,10 +248,17 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	if s.ep.GroupsSet && after.ep.GroupsRaw != groups {
 		return nil, fmt.Errorf("java: after the edit %s reads %q, want %q", file, after.ep.GroupsRaw, groups)
 	}
-	if s.kind != kParams {
+	outbound := s.ep.Direction == finding.Outbound
+	switch {
+	case s.kind != kParams && outbound:
+		ch.Notes = append(ch.Notes, "jdk.tls.namedGroups applies to every TLS connection of the JVM, inbound ones included: if this JVM also serves TLS, its clients must offer one of the listed groups.")
+	case s.kind != kParams:
 		ch.Notes = append(ch.Notes, "jdk.tls.namedGroups applies to every TLS connection of the JVM, outbound ones included: every server this application calls must accept one of the listed groups.")
 	}
-	if kx.LogGroup {
+	if outbound {
+		ch.Notes = append(ch.Notes, stack.OutboundNote)
+	}
+	if kx.LogGroup && !outbound {
 		ch.Notes = append(ch.Notes, "No logging was added. JSSE reports the negotiated group only in -Djavax.net.debug output; measure which clients still connect classically at the proxy or load balancer in front of this service.")
 	}
 	ch.Files = files

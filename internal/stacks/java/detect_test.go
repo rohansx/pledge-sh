@@ -62,8 +62,14 @@ func isNoRig(err error) bool {
 func TestDetectAppDating(t *testing.T) {
 	dir := realrepo.Checkout(t, realrepo.AppDating)
 	eps := detect(t, dir)
-	if len(eps) != 1 {
-		t.Fatalf("want exactly 1 endpoint, got %v", where(eps))
+	// The flag is JVM-wide and the service opens TLS connections (its
+	// Telegram client), so the setting is listed twice: inbound, as before,
+	// and as the outbound side, which the client suite judges.
+	if len(eps) != 2 || eps[1].Direction != finding.Outbound || eps[1].File != "Dockerfile" || eps[1].Line != 34 || eps[1].ID == eps[0].ID {
+		t.Fatalf("want the flag inbound and outbound, got %v", where(eps))
+	}
+	if c := finding.Classify(eps[1], aligned()).Code; c != finding.ClientPinned || !strings.Contains(eps[1].Attrs["direction"], "TelegramBotClient.java") {
+		t.Errorf("outbound side classified %s, attrs %v", c, eps[1].Attrs)
 	}
 	e := eps[0]
 	if e.File != "Dockerfile" || e.Line != 34 || !reflect.DeepEqual(e.Groups, []string{"X25519", "P-256"}) || e.GroupsRaw != "x25519,secp256r1" || !e.TLS13 {
@@ -90,12 +96,19 @@ func TestDetectAppDating(t *testing.T) {
 func TestDetectCredHub(t *testing.T) {
 	dir := realrepo.Checkout(t, realrepo.CredHub)
 	eps := detect(t, dir)
-	want := []string{"docker/start_server.sh:11", "scripts/start_server.sh:16", "scripts/start_server_grpc_backend.sh:17", "scripts/start_server_kms.sh:43"}
+	// Each flag is JVM-wide and CredHub also opens TLS connections, so each
+	// is listed inbound and, after it, as its outbound side.
+	want := []string{"docker/start_server.sh:11", "docker/start_server.sh:11", "scripts/start_server.sh:16", "scripts/start_server.sh:16",
+		"scripts/start_server_grpc_backend.sh:17", "scripts/start_server_grpc_backend.sh:17", "scripts/start_server_kms.sh:43", "scripts/start_server_kms.sh:43"}
 	if got := where(eps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}
-	for _, e := range eps {
-		if !reflect.DeepEqual(e.Groups, []string{"P-384"}) || e.GroupsRaw != "secp384r1" || e.Direction != finding.Inbound {
+	for i, e := range eps {
+		dir := finding.Inbound
+		if i%2 == 1 {
+			dir = finding.Outbound
+		}
+		if !reflect.DeepEqual(e.Groups, []string{"P-384"}) || e.GroupsRaw != "secp384r1" || e.Direction != dir {
 			t.Errorf("%+v", e)
 		}
 	}

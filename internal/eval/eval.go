@@ -39,6 +39,9 @@ type Case struct {
 	// File locates the endpoint; Line narrows it when a file holds several.
 	File string
 	Line int
+	// Direction, when set, narrows the match to endpoints on that side, for
+	// a setting listed once inbound and once outbound.
+	Direction finding.Direction
 	// Policy is the policy YAML; empty means the default.
 	Policy string
 	// Attrs are merged into the endpoint (for example a pinned test image).
@@ -157,7 +160,7 @@ func RunCase(ctx context.Context, eng *fix.Engine, c Case) (res Result) {
 	eps, errs := scan.Detect(dir, scan.Options{Stacks: []string{c.Stack}})
 	var ep *finding.Endpoint
 	for i := range eps {
-		if eps[i].File == c.File && (c.Line == 0 || eps[i].Line == c.Line) {
+		if eps[i].File == c.File && (c.Line == 0 || eps[i].Line == c.Line) && (c.Direction == "" || eps[i].Direction == c.Direction) {
 			ep = &eps[i]
 			break
 		}

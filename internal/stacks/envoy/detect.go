@@ -49,6 +49,7 @@ type site struct {
 	maxV   *yaml.Node
 
 	listener *yaml.Node // enclosing listener, for inbound contexts
+	cluster  *yaml.Node // enclosing cluster, for outbound contexts
 	chain    *yaml.Node // enclosing filter chain
 	image    string     // image this file is known to run on, if any
 }
@@ -183,6 +184,7 @@ func scanFile(rel string, data []byte) []*site {
 					break
 				}
 				if dir == finding.Outbound && i < len(anc)-1 && nameOf(a) != "" && !hasKey(a, "match") && !hasKey(a, "typed_config") {
+					s.cluster = a
 					name = nameOf(a)
 					disc = "cluster/" + name
 					break
@@ -223,7 +225,13 @@ func scanFile(rel string, data []byte) []*site {
 					ep.GroupsSet = true
 					ep.GroupsRaw = strings.Join(raw, ", ")
 					for _, g := range raw {
-						ep.Groups = append(ep.Groups, stack.CanonicalGroup(g))
+						// Envoy joins the entries with ":" for BoringSSL, so
+						// one entry may itself name several groups.
+						for _, one := range strings.Split(g, ":") {
+							if one = strings.TrimSpace(one); one != "" {
+								ep.Groups = append(ep.Groups, stack.CanonicalGroup(one))
+							}
+						}
 					}
 					ep.Tiers = Tiers(ep.Groups)
 					ep.Sources = append(ep.Sources, finding.Source{Role: "groups", File: rel, Line: ck.Line, Text: "ecdh_curves: " + ep.GroupsRaw})
@@ -243,6 +251,12 @@ func scanFile(rel string, data []byte) []*site {
 					ep.TLS13 = false
 				}
 				ep.Sources = append(ep.Sources, finding.Source{Role: "tls_versions", File: rel, Line: k.Line, Text: "tls_maximum_protocol_version: " + scalarText(v)})
+			}
+			if dir == finding.Outbound && s.maxV == nil {
+				// Measured on 1.37.11: an upstream context with no maximum
+				// sends a TLS 1.2 ClientHello (no key shares, no hybrid).
+				ep.TLS13 = false
+				ep.Attrs["tls_max"] = "tls_maximum_protocol_version is not set, and Envoy's default for upstream (client) connections is TLS 1.2"
 			}
 			ep.Line = line
 			s.ep = ep

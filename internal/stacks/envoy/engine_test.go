@@ -100,16 +100,6 @@ func TestEngineFixesEnchantedProxyListener(t *testing.T) {
 	}
 }
 
-// An upstream context is reported, not changed: nothing can verify it.
-func TestEngineLeavesUpstreamUnverified(t *testing.T) {
-	needDocker(t)
-	dir := realrepo.Checkout(t, realrepo.EnchantedProxyEnvoy)
-	out := run(t, dir, named(t, dir, "deploy/envoy/envoy.yaml", "internal_dolphin"), policy.Default())
-	if out.Status != fix.Unverified || out.Diff != "" || out.Finding.Code != finding.ClientPinned || !strings.Contains(out.Blocker, "client") {
-		t.Fatalf("%s %s %q", out.Status, out.Finding.Code, out.Blocker)
-	}
-}
-
 // sdsListener is a listener whose certificate comes from SDS, so only the
 // extract rig can run it.
 func sdsListener(curves string) string {

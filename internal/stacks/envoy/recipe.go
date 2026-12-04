@@ -7,7 +7,9 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/harness"
 	"github.com/pledge-dev/pledge/internal/policy"
+	"github.com/pledge-dev/pledge/internal/probe"
 	"github.com/pledge-dev/pledge/internal/repo"
 	"github.com/pledge-dev/pledge/internal/stack"
 )
@@ -122,6 +124,10 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 
 	// TLS versions: the hybrid exists only in TLS 1.3.
 	did, err = edit(r, ep.ID, func(s *site) ([]byte, error) {
+		if s.maxV == nil && s.ep.Direction == finding.Outbound {
+			// Envoy's upstream default maximum is TLS 1.2.
+			return setParam(s, nil, "tls_maximum_protocol_version", "TLSv1_3")
+		}
 		if s.maxV == nil || s.maxV.Value == "TLSv1_3" || s.maxV.Value == "TLS_AUTO" {
 			return nil, nil
 		}
@@ -131,7 +137,11 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		return nil, err
 	}
 	if did {
-		ch.Steps = append(ch.Steps, fmt.Sprintf("Set `tls_maximum_protocol_version: TLSv1_3` in %s (was %s).%s", where, scalarText(s.maxV), shared))
+		was := scalarText(s.maxV)
+		if s.maxV == nil {
+			was = "not set, which for an upstream context means TLS 1.2"
+		}
+		ch.Steps = append(ch.Steps, fmt.Sprintf("Set `tls_maximum_protocol_version: TLSv1_3` in %s (was %s).%s", where, was, shared))
 	}
 	if kx.TLS12 == "disable" {
 		did, err = edit(r, ep.ID, func(s *site) ([]byte, error) {
@@ -153,9 +163,21 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	if kx.LogGroup {
 		ch.Notes = append(ch.Notes, "No logging was added: Envoy 1.37 has no access log field for the negotiated key exchange group, so which clients still connect classically cannot be measured from Envoy's own logs.")
 	}
-	if s.ep.Direction == finding.Outbound {
-		ch.Notes = append(ch.Notes, "This is a client-side (upstream) context. The handshake harness tests servers, so this change was not verified by a handshake.")
-	}
 	ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+	if s.ep.Direction == finding.Outbound {
+		ch.Notes = append(ch.Notes, stack.OutboundNote)
+		ch.Affected = affectedServers(fc.Baseline, kx)
+	}
 	return ch, nil
+}
+
+// affectedServers names the servers an edited upstream context stops
+// reaching. Measured on Envoy 1.37.11: with P-256 gone from ecdh_curves,
+// BoringSSL refuses a TLS 1.2 server's P-256 ECDSA certificate (test C7).
+func affectedServers(baseline *harness.Report, kx policy.KX) []string {
+	t, ok := baseline.Test("C7")
+	if !ok || t.Observed != "connected" || kx.Allows(probe.P256) || kx.TLS12 == "disable" || len(kx.Classical)+len(kx.Exceptions) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("This cluster can no longer reach upstreams that speak only TLS 1.2 and present a P-256 ECDSA certificate: the %s profile drops P-256 from ecdh_curves, and Envoy (BoringSSL) then rejects that certificate under TLS 1.2 (test C7). TLS 1.3 upstreams and TLS 1.2 upstreams with RSA or P-384 certificates are still reached.", kx.Profile)}
 }
