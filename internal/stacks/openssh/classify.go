@@ -35,6 +35,10 @@ type hostKeyState struct {
 	algsSet      bool
 	algsHybrid   bool // HostKeyAlgorithms admits the hybrid (or is unset)
 	algsClassic  bool // HostKeyAlgorithms admits a classical algorithm (or is unset)
+	// pubkeyHybrid: PubkeyAcceptedAlgorithms (or the older keyword) admits
+	// ssh-mldsa44-ed25519 user keys, or is not pinned.
+	pubkeyHybrid bool
+	pubkeyPinned string
 }
 
 func hostKeys(ep finding.Endpoint) hostKeyState {
@@ -55,6 +59,14 @@ func hostKeys(ep finding.Endpoint) hostKeyState {
 		for _, n := range names {
 			if !sshprobe.IsHybridHostKey(n) {
 				st.algsClassic = true
+			}
+		}
+	}
+	st.pubkeyHybrid = true
+	for _, key := range []string{"pubkeyacceptedalgorithms", "pubkeyacceptedkeytypes"} {
+		if raw, ok := ep.Attrs[key]; ok {
+			if mod, names := SplitList(raw); mod == "" && !hasHybrid(names) && !strings.Contains(raw, "{") {
+				st.pubkeyHybrid, st.pubkeyPinned = false, raw
 			}
 		}
 	}
@@ -116,6 +128,10 @@ func Classify(ep finding.Endpoint, pol *policy.Policy, _ policy.KX) finding.Find
 		st := hostKeys(ep)
 		done := st.hybridKey && st.algsHybrid
 		switch {
+		case done && !st.pubkeyHybrid && !(known && v < policy.SSHMinHostKey):
+			f.Code = finding.SSHUserKeyClassical
+			f.Message = "The server has an ssh-mldsa44-ed25519 host key, but PubkeyAcceptedAlgorithms is pinned to " + st.pubkeyPinned + ", so users cannot log in with ssh-mldsa44-ed25519 keys."
+			f.Fix = "Add ssh-mldsa44-ed25519 to PubkeyAcceptedAlgorithms, keeping every algorithm already listed."
 		case done && pol.SSH.RemoveOldHostKeys && (len(st.classicalKey) > 0 || st.algsClassic && st.algsSet):
 			f.Code = finding.SSHHostKeyClassical
 			f.Message = "The hybrid host key is in place and the policy asks for the classical host keys to be removed (phase 2)."
@@ -149,48 +165,11 @@ func Classify(ep finding.Endpoint, pol *policy.Policy, _ policy.KX) finding.Find
 			f.Fix = "Add the hybrid host key and keep the existing keys (phase 1 of the staged rotation)."
 		}
 	case KindClient:
-		f.Status = finding.StatusRecorded
-		var kexPinned, hostPinned []string
-		for _, pin := range strings.Split(ep.Attrs["pins"], "\n") {
-			p := strings.SplitN(pin, "|", 3)
-			if len(p) != 3 {
-				continue
-			}
-			mod, names := SplitList(p[2])
-			if mod != "" || strings.Contains(p[2], "{") {
-				continue
-			}
-			switch p[1] {
-			case "kexalgorithms":
-				ok := false
-				for _, n := range names {
-					ok = ok || n == policy.SSHKexMLKEM
-				}
-				if !ok {
-					kexPinned = append(kexPinned, p[0])
-				}
-			case "hostkeyalgorithms":
-				if !hasHybrid(names) {
-					hostPinned = append(hostPinned, p[0])
-				}
-			}
-		}
-		switch {
-		case ep.Templated && len(kexPinned)+len(hostPinned) == 0:
-			f.Code = finding.SSHKexClassical
-			f.Message = "This client configuration pins algorithms through template expressions that were not traced."
-			f.Fix = "Check that the rendered lists include mlkem768x25519-sha256 and ssh-mldsa44-ed25519."
-		case len(kexPinned) > 0:
-			f.Code = finding.SSHKexClassical
-			f.Message = "This client configuration pins KexAlgorithms without mlkem768x25519-sha256 for Host " + strings.Join(kexPinned, ", ") + "."
-			f.Fix = "Add the hybrid to the pinned list, or remove the pin."
-		case len(hostPinned) > 0:
-			f.Code = finding.SSHHostKeyClassical
-			f.Message = "This client configuration pins HostKeyAlgorithms without ssh-mldsa44-ed25519 for Host " + strings.Join(hostPinned, ", ") + ": it cannot accept a rotated host key."
-			f.Fix = "Add ssh-mldsa44-ed25519 to the pinned list before the servers drop their old keys."
-		default:
-			return ready("The pinned client algorithms include the hybrids.")
-		}
+		return classifyClient(f, ep)
+	case KindKeygen:
+		return classifyKeygen(f, ep)
+	case KindKeyHolder:
+		return classifyHolder(f, ep)
 	case KindUserKey, KindKnownHost:
 		f.Status = finding.StatusRecorded
 		if ep.Attrs["post_quantum"] == "true" {

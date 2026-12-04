@@ -224,3 +224,34 @@ func TestProbeRealServers(t *testing.T) {
 		t.Errorf("%+v", e)
 	}
 }
+
+func TestUserKeyRows(t *testing.T) {
+	inv := sshcompat.Inventory{
+		Servers: []sshcompat.Server{{File: "a/sshd_config", Line: 1, Version: "9.6p1"}, {File: "b/sshd_config", Line: 4, Version: "10.6p2", PubkeyAccepted: "ssh-ed25519"}, {File: "c/sshd_config", Line: 1}},
+		Holders: []sshcompat.Holder{{File: "keys", Line: 1, Holder: "bob", Source: "authorized_keys", Classical: []string{"ssh-ed25519 k1"}, Hybrid: []string{"ssh-mldsa44-ed25519 k2"}},
+			{File: "keys", Line: 3, Holder: "carol", Source: "authorized_keys", Classical: []string{"ssh-rsa k3"}},
+			{File: "keys", Line: 4, Holder: "dave", Source: "authorized_keys", Hybrid: []string{"ssh-mldsa44-ed25519 k4"}}},
+		KeygenSites: []sshcompat.KeygenSite{{File: "ci.yml", Line: 9, Tool: "ssh-keygen", KeyType: "ed25519", Version: "9.6p1", Where: "runner", Supported: "no"}},
+		Clients:     []sshcompat.ClientConfig{{File: ".ssh/config", Line: 2, Pins: []string{"Host *: kexalgorithms curve25519-sha256"}}},
+	}
+	blocking, unknown := sshcompat.UserKeyBlockers(inv)
+	if len(blocking) != 2 || !strings.Contains(blocking[0], "OpenSSH 9.6p1") || !strings.Contains(blocking[1], "pins PubkeyAcceptedAlgorithms ssh-ed25519") ||
+		len(unknown) != 1 || unknown[0] != "c/sshd_config" {
+		t.Fatalf("blocking %v unknown %v", blocking, unknown)
+	}
+	rep := sshcompat.Build(inv, sshcompat.Options{})
+	phases := []string{}
+	for _, h := range rep.Holders {
+		phases = append(phases, h.Holder+"="+h.Phase+":"+strings.Join(h.BlockedBy, ";"))
+	}
+	if strings.Join(phases, " ") != "bob=2:"+strings.Join(blocking, ";")+" carol=1: dave=done:" {
+		t.Errorf("phases %v", phases)
+	}
+	md := rep.Markdown()
+	for _, s := range []string{"## User keys by holder", "| bob | ssh-ed25519 k1 | ssh-mldsa44-ed25519 k2 | 2 |", "## Key generation sites", "| ci.yml:9 | ssh-keygen | ed25519 | 9.6p1 (runner) | no |",
+		"## Client configurations", "| .ssh/config:2 | unknown | Host *: kexalgorithms curve25519-sha256 | no |"} {
+		if !strings.Contains(md, s) {
+			t.Errorf("markdown lacks %q:\n%s", s, md)
+		}
+	}
+}

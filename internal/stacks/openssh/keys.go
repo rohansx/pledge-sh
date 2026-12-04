@@ -31,7 +31,7 @@ type KeyRecord struct {
 }
 
 var (
-	tfResourceRE = regexp.MustCompile(`(?m)^\s*resource\s+"([a-z0-9_]+)"\s+"([A-Za-z0-9_-]+)"\s*\{`)
+	tfResourceRE = regexp.MustCompile(`(?m)^[ \t]*resource\s+"([a-z0-9_]+)"\s+"([A-Za-z0-9_-]+)"\s*\{`)
 	tfAttrRE     = regexp.MustCompile(`(?m)^\s*([a-z_]+)\s*=\s*(.+?)\s*$`)
 )
 

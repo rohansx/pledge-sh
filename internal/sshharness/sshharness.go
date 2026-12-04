@@ -69,6 +69,10 @@ func fromEnv(env verify.SuiteEnv, hostKeys bool) (*harness.Report, error) {
 	opts := Options{Addr: env.Addr, SSH: pol.SSH, KX: env.Opts.KX, Baseline: env.Opts.Baseline, HostKeys: hostKeys}
 	if env.Rig != nil && len(env.Rig.ConfigTest) > 0 && env.Exec != nil {
 		opts.ConfigTest = func() (string, error) { return env.Exec(env.Rig.ConfigTest...) }
+		if last := env.Rig.ConfigTest[len(env.Rig.ConfigTest)-1]; strings.Contains(last, " -t -f ") {
+			dump := append(append([]string{}, env.Rig.ConfigTest[:len(env.Rig.ConfigTest)-1]...), strings.Replace(last, " -t -f ", " -T -f ", 1)+" 2>&1")
+			opts.Effective = func() (string, error) { return env.Exec(dump...) }
+		}
 	}
 	if env.Exec != nil {
 		_, port, _ := net.SplitHostPort(env.Addr)
@@ -93,6 +97,8 @@ type Options struct {
 	HostKeys bool
 	// ConfigTest runs sshd -t inside the container.
 	ConfigTest func() (string, error)
+	// Effective prints sshd's effective configuration (sshd -T). Nil skips E3.
+	Effective func() (string, error)
 	// Client runs the image's own ssh client against the server with extra
 	// arguments and returns its verbose output. Nil skips E1 and E2.
 	Client func(args string) (string, error)
@@ -468,6 +474,14 @@ func Run(opts Options) (*harness.Report, error) {
 		}
 	}
 
+	// E3: users can log in with ssh-mldsa44-ed25519 keys once the server
+	// has the hybrid host key. Read from sshd's own effective configuration.
+	if opts.Effective != nil && opts.HostKeys && opts.SSH.Rotate() {
+		if t, ok := r.pubkeyAccepted(); ok {
+			rep.Tests = append(rep.Tests, t)
+		}
+	}
+
 	if opts.Baseline != nil {
 		for i := range rep.Tests {
 			if b, ok := opts.Baseline.Test(rep.Tests[i].ID); ok {
@@ -484,6 +498,41 @@ func Run(opts Options) (*harness.Report, error) {
 	rep.TranscriptsSHA256 = hex.EncodeToString(sum[:])
 	rep.DurationMS = time.Since(start).Milliseconds()
 	return rep, nil
+}
+
+// pubkeyAccepted reads PubkeyAcceptedAlgorithms from sshd -T. It applies
+// only to an sshd that knows the hybrid key type.
+func (r *runner) pubkeyAccepted() (harness.Test, bool) {
+	out, err := r.opts.Effective()
+	fmt.Fprintf(&r.transcript, "### E3 sshd -T\n%s\nerr=%v\n\n", out, err)
+	t := harness.Test{ID: "E3", Name: "sshd accepts ssh-mldsa44-ed25519 user keys (PubkeyAcceptedAlgorithms, from sshd -T)", Expected: "includes " + sshprobe.HostKeyMLDSA44Ed25519}
+	value := ""
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && strings.EqualFold(k, "pubkeyacceptedalgorithms") {
+			value = v
+		}
+	}
+	if value == "" {
+		return t, false
+	}
+	known := false
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok && (strings.EqualFold(k, "hostkeyalgorithms") || strings.EqualFold(k, "casignaturealgorithms")) && contains(strings.Split(v, ","), sshprobe.HostKeyMLDSA44Ed25519) {
+			known = true
+		}
+	}
+	if !known && !contains(strings.Split(value, ","), sshprobe.HostKeyMLDSA44Ed25519) {
+		// An sshd that does not know the type at all: nothing to judge here.
+		return t, false
+	}
+	t.Pass = contains(strings.Split(value, ","), sshprobe.HostKeyMLDSA44Ed25519)
+	if t.Pass {
+		t.Observed = "includes " + sshprobe.HostKeyMLDSA44Ed25519
+	} else {
+		t.Observed = "missing"
+	}
+	t.Detail = "pubkeyacceptedalgorithms " + value
+	return t, true
 }
 
 var hostKeyLineRE = regexp.MustCompile(`Server host key: (\S+) (SHA256:\S+)`)

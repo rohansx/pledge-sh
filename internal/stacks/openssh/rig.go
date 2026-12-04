@@ -233,6 +233,12 @@ func copyDest(r *repo.Repo, df *image.Dockerfile, context, rel string) (dest str
 func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 	switch ep.Attrs["kind"] {
 	case KindKex, KindHostKey:
+	case KindClient:
+		return scan(r).clientRig(r, ep)
+	case KindKeygen:
+		return keygenRig(r, ep)
+	case KindKeyHolder:
+		return holderRig(r, ep)
 	default:
 		return nil, &stack.ErrNoRig{Reason: "this finding is an inventory entry, not a server; there is nothing to start"}
 	}

@@ -15,7 +15,7 @@ import (
 )
 
 // RecipeVersion changes whenever the edit logic changes.
-const RecipeVersion = "openssh-kex@1.0.0"
+const RecipeVersion = "openssh-kex@1.1.0"
 
 // Recipe implements stack.Fixer.
 func (Stack) Recipe() string { return RecipeVersion }
@@ -153,6 +153,23 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, _ policy.KX, fc stack.FixCon
 		pol = policy.Default()
 	}
 	sc := scan(r)
+	ed := &editor{r: r, edits: map[string][]edit{}}
+	var ch *stack.Change
+	var err error
+	switch ep.Attrs["kind"] {
+	case KindClient:
+		ch, err = sc.fixClient(ed, ep, fc)
+	case KindKeygen:
+		ch, err = fixKeygen(r, ed, ep, fc)
+	case KindKeyHolder:
+		ch, err = fixHolder(r, ed, ep)
+	}
+	if ch != nil || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		return finishFix(ed, ch)
+	}
 	u, aspect := sc.find(ep.ID)
 	if u == nil {
 		return nil, &stack.Blocked{Reason: "This finding is an inventory entry; there is no server configuration to change."}
@@ -160,9 +177,6 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, _ policy.KX, fc stack.FixCon
 	if ep.Templated && ep.Attrs["via"] == "" {
 		return nil, &stack.Unresolved{File: ep.File, Line: ep.Line, Expr: ep.GroupsRaw, Reason: "the setting is produced by template code"}
 	}
-	ed := &editor{r: r, edits: map[string][]edit{}}
-	var ch *stack.Change
-	var err error
 	if aspect == "kex" {
 		ch, err = sc.fixKex(ed, u, ep, pol, fc)
 	} else {
@@ -171,6 +185,10 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, _ policy.KX, fc stack.FixCon
 	if err != nil {
 		return nil, err
 	}
+	return finishFix(ed, ch)
+}
+
+func finishFix(ed *editor, ch *stack.Change) (*stack.Change, error) {
 	files, err := ed.apply()
 	if err != nil {
 		return nil, err
@@ -318,6 +336,21 @@ func (sc *scanResult) fixHostKeys(ed *editor, u *unit, ep finding.Endpoint, pol 
 	}
 	now := sc.hostKeyEndpoint(u)
 	st := hostKeys(now)
+	if st.hybridKey && st.algsHybrid && !st.pubkeyHybrid {
+		// The hybrid host key is in place; user keys of the same type are
+		// still refused. Extend the pinned list, keep everything in it.
+		version, vsource := readVersion(ep, fc)
+		if v, known := versionNumber(version); known && v < policy.SSHMinHostKey {
+			return nil, &stack.Blocked{Reason: fmt.Sprintf("sshd is OpenSSH %s (%s), which refuses ssh-mldsa44-ed25519 in PubkeyAcceptedAlgorithms (\"Bad key types\").", version, vsource)}
+		}
+		extendAlgorithms(ed, u, "pubkeyacceptedalgorithms", "PubkeyAcceptedAlgorithms")
+		extendAlgorithms(ed, u, "pubkeyacceptedkeytypes", "PubkeyAcceptedKeyTypes")
+		if len(ed.edits) == 0 {
+			return nil, &stack.Unresolved{File: ep.File, Line: ep.Line, Expr: st.pubkeyPinned, Reason: "PubkeyAcceptedAlgorithms comes from a template expression"}
+		}
+		return &stack.Change{Summary: "Lets users log in with ssh-mldsa44-ed25519 keys: adds the type to the pinned PubkeyAcceptedAlgorithms, keeping every algorithm already listed.",
+			Notes: []string{"The host key rotation was already in place; only the list of user key types sshd accepts changes."}}, nil
+	}
 	if st.hybridKey && st.algsHybrid {
 		if !pol.SSH.RemoveOldHostKeys {
 			return nil, &stack.NoChange{Reason: "the hybrid host key is already configured; removing the old keys is a separate change (ssh.remove_old_host_keys)"}

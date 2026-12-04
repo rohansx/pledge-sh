@@ -3,6 +3,8 @@ package openssh
 import (
 	"strings"
 
+	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/policy"
 	"github.com/pledge-dev/pledge/internal/repo"
 	"github.com/pledge-dev/pledge/internal/sshcompat"
 )
@@ -70,7 +72,61 @@ func Inventory(r *repo.Repo) sshcompat.Inventory {
 		}
 		inv.Images = append(inv.Images, sshcompat.Image{File: df.Path, Line: st.Line, Image: st.Image, Version: OpenSSHOfImage(st.Image), Role: role, Static: true})
 	}
+	for _, h := range keyHolders(r) {
+		e := sshcompat.Holder{File: h.rel, Line: h.keys[0].line, Holder: h.holder, Source: h.source}
+		for _, k := range h.keys {
+			d := describeKey(k)
+			if k.hybrid() {
+				e.Hybrid = append(e.Hybrid, d)
+			} else {
+				e.Classical = append(e.Classical, d)
+			}
+		}
+		inv.Holders = append(inv.Holders, e)
+	}
+	for _, k := range keygenSites(r) {
+		inv.KeygenSites = append(inv.KeygenSites, sshcompat.KeygenSite{File: k.rel, Line: k.line, Tool: k.tool, KeyType: k.shownType(),
+			Version: k.ro.Version, Where: k.ro.Source, Supported: keygenSupport(k)})
+	}
+	for _, s := range sc.sources {
+		if s.server {
+			continue
+		}
+		ep, ok := sc.clientEndpoint(s)
+		if !ok {
+			continue
+		}
+		f := classifyClient(finding.Finding{Endpoint: ep, Status: finding.StatusFixable}, ep)
+		c := sshcompat.ClientConfig{File: ep.File, Line: ep.Line, Version: ep.StackVersion, Where: ep.Attrs["client_version_source"], Accepts: f.Status == finding.StatusReady}
+		for _, pin := range strings.Split(ep.Attrs["pins"], "\n") {
+			if p := strings.SplitN(pin, "|", 3); len(p) == 3 {
+				c.Pins = append(c.Pins, "Host "+p[0]+": "+p[1]+" "+p[2])
+			}
+		}
+		inv.Clients = append(inv.Clients, c)
+	}
 	return inv
+}
+
+// keygenSupport says whether a site's tool can generate the hybrid key
+// type where it runs.
+func keygenSupport(k keygenSite) string {
+	v, known := versionNumber(k.ro.Version)
+	switch {
+	case isHybridKeygenType(k.keyType):
+		return "yes (already generates it)"
+	case k.tool == toolTerraform:
+		return "no: the Terraform tls provider generates RSA, ECDSA and ED25519 keys only"
+	case strings.HasSuffix(k.keyType, "-sk"):
+		return "no: OpenSSH 10.6 has no security-key variant of ssh-mldsa44-ed25519"
+	case known && v < policy.SSHMinHostKey:
+		return "no: ssh-keygen " + k.ro.Version + " has no mldsa44-ed25519 (10.6 or newer)"
+	case !known:
+		return "unknown: nothing in the repository says which OpenSSH runs it"
+	case k.tool == toolKeypair:
+		return "yes, with community.crypto 3.5.1 or newer and the ssh-keygen backend"
+	}
+	return "yes"
 }
 
 // CompatReport builds the compatibility report for a repository. Hosts are

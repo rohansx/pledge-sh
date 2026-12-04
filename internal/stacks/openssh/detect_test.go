@@ -133,12 +133,12 @@ func TestDetectDrduh(t *testing.T) {
 		t.Errorf("%+v", f)
 	}
 	// The client pins HostKeyAlgorithms for every host: it cannot accept a
-	// rotated key. Client settings are recorded, not rewritten.
+	// rotated key. The pinned list is a literal, so it is rewritten.
 	cl := eps[0]
 	if cl.Direction != finding.Outbound {
 		t.Errorf("client direction %s", cl.Direction)
 	}
-	if f := code(cl, policy.Default()); f.Code != finding.SSHHostKeyClassical || f.Status != finding.StatusRecorded {
+	if f := code(cl, policy.Default()); f.Code != finding.SSHHostKeyClassical || f.Status != finding.StatusFixable || !strings.Contains(f.Message, "ssh-mldsa44-ed25519") {
 		t.Errorf("client: %+v", f)
 	}
 	// With rotation switched off the server's host keys are only recorded.
@@ -197,10 +197,30 @@ func TestDetectTrellis(t *testing.T) {
 // does not invent a list.
 func TestDetectBastion(t *testing.T) {
 	eps := detect(t, realrepo.Checkout(t, realrepo.OVHBastion))
+	// The install script and the tests generate user keys with ssh-keygen;
+	// the workflow's "-f /tmp/jumphost_hostkey" is a host key and not listed.
+	var servers []finding.Endpoint
+	var sites []string
+	for _, e := range eps {
+		if e.Attrs["kind"] == KindKeygen {
+			sites = append(sites, e.File+":"+itoa(e.Line))
+		} else {
+			servers = append(servers, e)
+		}
+	}
 	want := []string{"etc/ssh/sshd_config.tmpl:1 sshd-kex", "etc/ssh/sshd_config.tmpl:55 sshd-hostkey"}
-	if got := summary(eps); !reflect.DeepEqual(got, want) {
+	if got := summary(servers); !reflect.DeepEqual(got, want) {
 		t.Fatalf("endpoints:\n got %v\nwant %v", got, want)
 	}
+	wantSites := []string{".github/workflows/freebsd.yml:71", ".github/workflows/freebsd.yml:72",
+		"bin/admin/install:815", "bin/admin/install:816", "bin/admin/install:817", "bin/admin/install:861", "bin/admin/install:862", "bin/admin/install:863",
+		"bin/admin/install:876", "bin/admin/install:877", "bin/admin/install:878",
+		"tests/functional/docker/docker_build_and_run_tests.sh:117", "tests/functional/docker/docker_build_and_run_tests.sh:120",
+		"tests/functional/launch_tests_on_instance.sh:253"}
+	if !reflect.DeepEqual(sites, wantSites) {
+		t.Errorf("keygen sites:\n got %v\nwant %v", sites, wantSites)
+	}
+	eps = servers
 	if !eps[0].Templated || len(eps[0].Groups) != 0 || !eps[1].Templated || eps[1].Attrs["host_key_types"] != "ed25519,rsa" {
 		t.Errorf("%+v\n%+v", eps[0], eps[1])
 	}
@@ -261,7 +281,7 @@ write_files:
 `,
 	})
 	eps := detect(t, dir)
-	want := []string{"cloud/user-data:1 sshd-hostkey", "cloud/user-data:3 userkey", "cloud/user-data:7 sshd-kex",
+	want := []string{"cloud/user-data:1 sshd-hostkey", "cloud/user-data:3 authorized-key-holder", "cloud/user-data:7 sshd-kex",
 		"k8s/sshd-configmap.yaml:8 sshd-hostkey", "k8s/sshd-configmap.yaml:9 sshd-kex"}
 	if got := summary(eps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v\nwant %v", got, want)
@@ -306,16 +326,27 @@ resource "github_repository_deploy_key" "ci" {
 `,
 	})
 	eps := detect(t, dir)
-	want := []string{"files/authorized_keys:2 userkey", "files/ssh_known_hosts:1 known-host", "files/ssh_known_hosts:2 known-host",
-		"infra/keys.tf:1 userkey", "infra/keys.tf:17 userkey", "infra/keys.tf:22 userkey", "keys/deploy.pub:1 userkey"}
+	// The authorized_keys line is one holder's (alice) list; the Terraform
+	// tls_private_key used as an SSH key is a key generation site. Both are
+	// fixable findings (the engine turns phase 1 and Terraform into
+	// blockers); the rest is inventory.
+	want := []string{"files/authorized_keys:2 authorized-key-holder", "files/ssh_known_hosts:1 known-host", "files/ssh_known_hosts:2 known-host",
+		"infra/keys.tf:1 ssh-keygen-site", "infra/keys.tf:17 userkey", "infra/keys.tf:22 userkey", "keys/deploy.pub:1 userkey"}
 	if got := summary(eps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}
 	for _, e := range eps {
 		f := code(e, policy.Default())
-		if f.Code != finding.SSHUserKeyClassical || f.Status != finding.StatusRecorded {
+		wantStatus := finding.StatusRecorded
+		if k := e.Attrs["kind"]; k == KindKeyHolder || k == KindKeygen {
+			wantStatus = finding.StatusFixable
+		}
+		if f.Code != finding.SSHUserKeyClassical || f.Status != wantStatus {
 			t.Errorf("%s: %+v", e.File, f)
 		}
+	}
+	if h := eps[0]; h.Attrs["holder"] != "alice" || h.Attrs["classical"] != "1" || !strings.Contains(h.Attrs["keys"], "alice@laptop") {
+		t.Errorf("holder: %v", h.Attrs)
 	}
 	tf := eps[3]
 	if tf.Attrs["algorithm"] != "RSA-4096" || tf.Attrs["source"] != "terraform tls_private_key.deploy" {

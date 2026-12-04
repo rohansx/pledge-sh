@@ -160,3 +160,31 @@ func TestReports(t *testing.T) {
 		t.Fatal("unknown report accepted")
 	}
 }
+
+// The SSH report lists user keys by holder, key generation sites and client
+// configurations, each from a real repository.
+func TestReportSSHUserKeysAndClients(t *testing.T) {
+	// ZeusWPI keeps a team's authorized_keys in an Ansible variable.
+	_, out, errs := run(t, pledge, "report", "ssh", realrepo.Checkout(t, realrepo.ZeusAnsibleConfig))
+	if !strings.Contains(out, "## User keys by holder") || !strings.Contains(out, "| sk-ssh-ed25519@openssh.com SHA256:") || !strings.Contains(out, "| 1 |") {
+		t.Fatalf("holders:\n%s\n%s", out, errs)
+	}
+	// libfuse/sshfs generates a key in a job on ubuntu-24.04 (OpenSSH 9.6p1).
+	_, out, errs = run(t, pledge, "report", "ssh", realrepo.Checkout(t, realrepo.LibfuseSSHFS))
+	if !strings.Contains(out, "## Key generation sites") || !strings.Contains(out, ".github/workflows/build-ubuntu.yml:61") ||
+		!strings.Contains(out, "no: ssh-keygen 9.6p1 has no mldsa44-ed25519") {
+		t.Fatalf("keygen sites:\n%s\n%s", out, errs)
+	}
+	// Earnestly/home pins classical key exchange for Host *.
+	_, out, errs = run(t, pledge, "report", "ssh", "-json", realrepo.Checkout(t, realrepo.EarnestlyHome))
+	var rep struct {
+		Clients []struct {
+			Source  string   `json:"source"`
+			Pins    []string `json:"pins"`
+			Accepts bool     `json:"accepts_hybrids"`
+		} `json:"client_configurations"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || len(rep.Clients) != 1 || rep.Clients[0].Source != ".ssh/config:44" || rep.Clients[0].Accepts {
+		t.Fatalf("clients: %v %+v\n%s", err, rep, errs)
+	}
+}

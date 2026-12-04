@@ -2,7 +2,6 @@ package openssh
 
 import (
 	"bytes"
-	"fmt"
 	"path"
 	"regexp"
 	"sort"
@@ -30,11 +29,13 @@ func (Stack) Name() string { return "openssh" }
 
 // Endpoint kinds, stored in Endpoint.Attrs["kind"].
 const (
-	KindKex       = "sshd-kex"     // server key exchange of one sshd_config
-	KindHostKey   = "sshd-hostkey" // host keys of one sshd_config
-	KindClient    = "ssh-client"   // an ssh_config that pins algorithms
-	KindUserKey   = "userkey"      // a public key that grants access
-	KindKnownHost = "known-host"   // a host key some client trusts
+	KindKex       = "sshd-kex"              // server key exchange of one sshd_config
+	KindHostKey   = "sshd-hostkey"          // host keys of one sshd_config
+	KindClient    = "ssh-client"            // an ssh_config that pins algorithms
+	KindUserKey   = "userkey"               // a public key that grants access
+	KindKnownHost = "known-host"            // a host key some client trusts
+	KindKeygen    = "ssh-keygen-site"       // a place that generates a user key
+	KindKeyHolder = "authorized-key-holder" // one holder's keys in a list that grants access
 )
 
 var (
@@ -469,43 +470,6 @@ func (sc *scanResult) hostKeyEndpoint(u *unit) finding.Endpoint {
 	return ep
 }
 
-// clientEndpoint describes an ssh_config that pins algorithms.
-func clientEndpoint(s *source) (finding.Endpoint, bool) {
-	ep := finding.Endpoint{ID: finding.MakeID("openssh", s.rel, s.embedded+"\x00client"), Layer: "ssh", Stack: "openssh",
-		Direction: finding.Outbound, File: s.rel, Name: "ssh client configuration", Attrs: map[string]string{"kind": KindClient}}
-	var pins []string
-	for _, d := range s.cfg.Dirs {
-		switch d.Key {
-		case "kexalgorithms", "hostkeyalgorithms", "pubkeyacceptedalgorithms", "pubkeyacceptedkeytypes":
-		default:
-			continue
-		}
-		host := strings.TrimPrefix(d.Block, "Host ")
-		if d.Block == "" {
-			host = "*"
-		}
-		if ep.Line == 0 {
-			ep.Line = d.Line
-		}
-		if d.Templated {
-			ep.Templated = true
-		}
-		if d.Key == "kexalgorithms" && !ep.GroupsSet {
-			ep.GroupsSet, ep.GroupsRaw = true, d.Value
-			if !d.Templated {
-				ep.Groups = ApplyList(d.Value, DefaultKex(""))
-			}
-		}
-		pins = append(pins, fmt.Sprintf("%s|%s|%s", host, d.Key, d.Value))
-		ep.Sources = append(ep.Sources, src(d.Key, s.rel, d))
-	}
-	if len(pins) == 0 {
-		return ep, false
-	}
-	ep.Attrs["pins"] = strings.Join(pins, "\n")
-	return ep, true
-}
-
 // Detect implements stack.Stack.
 func (Stack) Detect(r *repo.Repo) ([]finding.Endpoint, error) {
 	sc := scan(r)
@@ -515,12 +479,29 @@ func (Stack) Detect(r *repo.Repo) ([]finding.Endpoint, error) {
 	}
 	for _, s := range sc.sources {
 		if !s.server {
-			if ep, ok := clientEndpoint(s); ok {
+			if ep, ok := sc.clientEndpoint(s); ok {
 				eps = append(eps, ep)
 			}
 		}
 	}
-	eps = append(eps, keyInventory(r)...)
+	for _, k := range keygenSites(r) {
+		eps = append(eps, keygenEndpoint(k))
+	}
+	held := map[string]bool{}
+	for _, h := range keyHolders(r) {
+		eps = append(eps, holderEndpoint(h))
+		for _, k := range h.keys {
+			held[k.rel+"\x00"+k.key.Fingerprint] = true
+		}
+	}
+	for _, ep := range keyInventory(r) {
+		// Keys a holder endpoint covers, and Terraform-generated keys (their
+		// generation site is an endpoint), are not listed twice.
+		if ep.Attrs["kind"] == KindUserKey && (held[ep.File+"\x00"+ep.Attrs["fingerprint"]] || strings.HasPrefix(ep.Attrs["source"], "terraform tls_private_key")) {
+			continue
+		}
+		eps = append(eps, ep)
+	}
 	sort.SliceStable(eps, func(i, j int) bool {
 		if eps[i].File != eps[j].File {
 			return eps[i].File < eps[j].File

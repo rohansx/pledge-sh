@@ -130,7 +130,7 @@ func TestFixEventgenKex(t *testing.T) {
 	if len(out.ChangedFiles) != 1 || out.ChangedFiles[0] != "dockerfiles/sshd_config" || strings.Count(out.Diff, "\n+") != 2 {
 		t.Errorf("exactly one line may change: %v\n%s", out.ChangedFiles, out.Diff)
 	}
-	if out.Recipe != "openssh-kex@1.0.0" || len(out.RigNotes) == 0 || !strings.HasPrefix(out.RigNotes[0], "full:") || out.Live.StackVersion != "10.6p2" {
+	if out.Recipe != openssh.RecipeVersion || len(out.RigNotes) == 0 || !strings.HasPrefix(out.RigNotes[0], "full:") || out.Live.StackVersion != "10.6p2" {
 		t.Errorf("recipe=%q rig=%v live=%q", out.Recipe, out.RigNotes, out.Live.StackVersion)
 	}
 	// Three kinds of classical-only clients connected before and are refused now.
