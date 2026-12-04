@@ -131,3 +131,25 @@ func TestParseSClient(t *testing.T) {
 		t.Fatal("refused handshake parsed as connected")
 	}
 }
+
+// A job network created by a daemon the worker shares a network namespace
+// with is routable; one whose gateway no local interface holds is not, and
+// probing it would test some other machine.
+func TestRoutable(t *testing.T) {
+	if !Available() {
+		t.Skip("docker not available")
+	}
+	d := &Docker{}
+	ctx := context.Background()
+	net, err := d.NewNetwork(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.RemoveNetwork(net)
+	if err := d.Routable(ctx, net); err != nil {
+		t.Fatalf("local network reported unroutable: %v", err)
+	}
+	if err := routable("203.0.113.1", net); err == nil || !strings.Contains(err.Error(), "network namespace") {
+		t.Fatalf("foreign gateway accepted: %v", err)
+	}
+}

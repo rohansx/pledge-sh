@@ -8,7 +8,10 @@ services:
   pledge:
     build: ../..
     restart: unless-stopped
-    ports: ["8080:8080"]
+    # The handshake tests dial test containers by address, so the service
+    # joins the sandbox daemon's network namespace. Its port is published
+    # on the sandbox service for the same reason.
+    network_mode: "service:sandbox"
     environment:
       PLEDGE_BASE_URL: ${PLEDGE_BASE_URL}
       PLEDGE_DATABASE_URL: postgres://pledge:${POSTGRES_PASSWORD}@db:5432/pledge?sslmode=disable
@@ -23,17 +26,26 @@ services:
       PLEDGE_VLLM_URL: ${PLEDGE_VLLM_URL:-http://vllm:8000/v1}
       PLEDGE_MODEL_STRONG: ${PLEDGE_MODEL_STRONG:-}
       PLEDGE_MODEL_SMALL: ${PLEDGE_MODEL_SMALL:-}
-      DOCKER_HOST: tcp://sandbox:2375
+      DOCKER_HOST: tcp://127.0.0.1:2375
     secrets: [github_app_key]
     volumes: ["pledge-state:/var/lib/pledge", "work:/tmp"]
-    depends_on: [db, sandbox]
+    depends_on:
+      db: { condition: service_healthy }
+      sandbox: { condition: service_healthy }
 
   sandbox:
     image: docker:27-dind
     restart: unless-stopped
     privileged: true
+    ports: ["8080:8080"]
     environment: { DOCKER_TLS_CERTDIR: "" }
-    command: ["--host=tcp://0.0.0.0:2375", "--tls=false"]
+    healthcheck:
+      test: ["CMD", "docker", "-H", "tcp://127.0.0.1:2375", "info"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    # With no TLS directory the image's entrypoint listens on tcp port 2375
+    # without authentication. Do not publish that port.
     # The workers mount job directories into test containers, so both
     # services must see them at the same path.
     volumes: ["sandbox-data:/var/lib/docker", "work:/tmp"]
@@ -46,6 +58,11 @@ services:
       POSTGRES_USER: pledge
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: pledge
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pledge -d pledge"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     volumes: ["db-data:/var/lib/postgresql/data"]
 
   # Optional: an open-weights model served with vLLM on a local GPU.

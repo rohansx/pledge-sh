@@ -240,10 +240,45 @@ func (d *Docker) runArgs(spec RunSpec) []string {
 	return append(args, spec.Cmd...)
 }
 
+// Routable reports whether this process can reach containers on a Docker
+// network by their addresses. The harness dials test containers directly, so
+// the worker must share a network namespace with the daemon (the same host,
+// or a sidecar whose namespace it joins). Otherwise a container address
+// either goes nowhere or, worse, belongs to some unrelated machine, and the
+// handshake tests would judge the wrong server.
+func (d *Docker) Routable(ctx context.Context, network string) error {
+	out, err := run(ctx, "network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network)
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out))
+	}
+	return routable(strings.TrimSpace(out), network)
+}
+
+func routable(gateways, network string) error {
+	local := map[string]bool{}
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok {
+			local[ipn.IP.String()] = true
+		}
+	}
+	for _, g := range strings.Fields(gateways) {
+		if ip := net.ParseIP(g); ip != nil && local[ip.String()] {
+			return nil
+		}
+	}
+	return fmt.Errorf("sandbox: containers on network %s (gateway %q) are not reachable from this process: no local interface holds the gateway address. Run the worker in the Docker daemon's network namespace", network, gateways)
+}
+
 // Start runs a container in the background and returns its address.
 func (d *Docker) Start(ctx context.Context, spec RunSpec) (*Container, error) {
 	if spec.Name == "" {
 		spec.Name = RandomName("pledge-svc")
+	}
+	if n := spec.Network; n != "" && n != "none" && n != "host" {
+		if err := d.Routable(ctx, n); err != nil {
+			return nil, err
+		}
 	}
 	out, err := run(ctx, append([]string{"run", "-d"}, d.runArgs(spec)...)...)
 	if err != nil {
