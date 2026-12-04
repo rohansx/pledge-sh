@@ -29,6 +29,8 @@ Generate a private key for the App and keep the `.pem` file.
 | `PLEDGE_SIGNING_KEY`, `PLEDGE_SIGNING_KEY_ID` | Where the record-signing seed is kept, and its name in records. Created on first start. Back it up. |
 | `PLEDGE_DEFAULT_PLAN` | Plan given to private repositories on install: `none`, `team` or `enterprise`. |
 | `PLEDGE_WORKERS` | Concurrent jobs. Default 2. |
+| `PLEDGE_TLS_CERT_FILE`, `PLEDGE_TLS_KEY_FILE` | Serve HTTPS directly, with the hybrid key exchange preferred. Without them Pledge serves plain HTTP for a proxy in front to terminate; that proxy then decides the key exchange. |
+| `PLEDGE_SELF_TLS` | `prefer` (default): every connection Pledge makes or accepts offers the hybrid first and still accepts a classical peer. `strict`: only hybrid groups and TLS 1.3, in and out; a peer without the hybrid (a database on OpenSSL 3.0, an old client) is refused, and the service will not start if its database cannot do the hybrid. |
 | `PLEDGE_LISTEN` | Default `:8080`. |
 
 ### GitLab

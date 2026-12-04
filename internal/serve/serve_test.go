@@ -192,3 +192,33 @@ func TestBuildWithoutGitHub(t *testing.T) {
 		t.Fatalf("unconfigured bitbucket: %d", code)
 	}
 }
+
+// Pledge's own TLS settings: an optional HTTPS listener (certificate and key
+// together), a strict mode, and a refusal to start when GODEBUG switches the
+// hybrid off for the whole process.
+func TestFromEnvOwnTLS(t *testing.T) {
+	env := map[string]string{"PLEDGE_GITHUB_APP_ID": "1", "PLEDGE_GITHUB_PRIVATE_KEY_FILE": "k", "PLEDGE_GITHUB_WEBHOOK_SECRET": "s", "PLEDGE_ADMIN_TOKEN": "0123456789abcdef"}
+	get := func(k string) string { return env[k] }
+	c, err := FromEnv(get)
+	if err != nil || c.TLSCert != "" || c.SelfTLSStrict {
+		t.Fatalf("%+v %v", c, err)
+	}
+	env["PLEDGE_TLS_CERT_FILE"] = "cert.pem"
+	if _, err := FromEnv(get); err == nil || !strings.Contains(err.Error(), "PLEDGE_TLS_KEY_FILE") {
+		t.Fatalf("a certificate without a key was accepted: %v", err)
+	}
+	env["PLEDGE_TLS_KEY_FILE"] = "key.pem"
+	env["PLEDGE_SELF_TLS"] = "loose"
+	if _, err := FromEnv(get); err == nil || !strings.Contains(err.Error(), "PLEDGE_SELF_TLS") {
+		t.Fatalf("an unknown mode was accepted: %v", err)
+	}
+	env["PLEDGE_SELF_TLS"] = "strict"
+	c, err = FromEnv(get)
+	if err != nil || c.TLSCert != "cert.pem" || c.TLSKey != "key.pem" || !c.SelfTLSStrict {
+		t.Fatalf("%+v %v", c, err)
+	}
+	env["GODEBUG"] = "http2client=0,tlsmlkem=0"
+	if _, err := FromEnv(get); err == nil || !strings.Contains(err.Error(), "tlsmlkem=0") {
+		t.Fatalf("GODEBUG tlsmlkem=0 was accepted: %v", err)
+	}
+}

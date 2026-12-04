@@ -21,4 +21,10 @@
 <label for="repo" class="muted">Repository</label>
 <input id="repo" type="text" name="repo" value="{{.Entered}}" required autocomplete="off" spellcheck="false">
 <button class="primary">Add and scan</button></form>{{end}}
+<h2>Pledge's own connections</h2>
+<p class="muted">Every connection this server makes or accepts prefers the hybrid key exchange{{if .OwnStrict}} and refuses a classical one{{end}}. This is what each one actually negotiated since the server started.</p>
+{{if .Own}}<div class="scroll"><table>
+<tr><th>Direction</th><th>Peer</th><th>Key exchange</th><th>Handshakes</th><th>Last</th></tr>
+{{range .Own}}<tr><td>{{.Direction}}</td><td>{{if .Peer}}{{.Peer}}{{else}}<span class="muted">clients</span>{{end}}</td><td>{{.Group}}{{if .Refused}} <span class="err">refused: {{.Refused}}</span>{{else if not .Hybrid}} <span class="err">classical</span>{{end}}</td><td>{{.Count}}</td><td class="muted">{{ago .Last}}</td></tr>{{end}}
+</table></div>{{else}}<p class="card">No TLS connections yet.</p>{{end}}
 {{template "foot" .}}

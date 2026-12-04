@@ -68,6 +68,8 @@ spec:
                 secretKeyRef: { name: {{ .Values.existingSecret }}, key: database-url }
             - name: PLEDGE_SIGNING_KEY
               value: /var/lib/pledge/signing.key
+            - name: PLEDGE_SELF_TLS
+              value: {{ .Values.selfTLS | quote }}
             - name: PLEDGE_SIGNING_KEY_ID
               value: {{ .Values.signingKey.keyID | quote }}
             - name: PLEDGE_MODEL_BACKEND

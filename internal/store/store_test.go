@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"github.com/pledge-dev/pledge/internal/selftls"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -280,4 +283,45 @@ func TestPostgresAddsForgeToAnOldSchema(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	s.DeleteRepo(ctx, "old/repo")
+}
+
+// The database connection goes through Pledge's own TLS settings: the group
+// it negotiated is recorded, and strict mode refuses a server with no hybrid.
+func TestPostgresTLSIsRecorded(t *testing.T) {
+	dsn := os.Getenv("PLEDGE_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set PLEDGE_TEST_DATABASE_URL to run")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("sslmode", "require")
+	u.RawQuery = q.Encode()
+	saved := selftls.Default
+	defer func() { selftls.Default = saved }()
+
+	selftls.Default = &selftls.Conns{}
+	s, err := OpenPostgres(context.Background(), u.String())
+	if err != nil {
+		t.Skipf("server does not accept TLS: %v", err)
+	}
+	s.Close()
+	seen := selftls.Default.Seen()
+	if len(seen) == 0 || seen[0].Peer != u.Hostname() || seen[0].Group == "" {
+		t.Fatalf("database handshake not recorded: %+v", seen)
+	}
+	t.Logf("database negotiated %s (hybrid %v)", seen[0].Group, seen[0].Hybrid)
+
+	selftls.Default = &selftls.Conns{Strict: true}
+	s, err = OpenPostgres(context.Background(), u.String())
+	if seen[0].Hybrid {
+		if err != nil {
+			t.Fatalf("strict mode refused a hybrid database server: %v", err)
+		}
+		s.Close()
+	} else if err == nil || !strings.Contains(err.Error(), "strict") {
+		t.Fatalf("strict mode connected to a database server with no hybrid: %v", err)
+	}
 }

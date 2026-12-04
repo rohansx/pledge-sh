@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/pledge-dev/pledge/internal/selftls"
 	"io"
 	"net"
 	"net/http"
@@ -60,6 +61,13 @@ type Config struct {
 	BitbucketWebhookSecret string // PLEDGE_BITBUCKET_WEBHOOK_SECRET
 	BitbucketAPIURL        string // PLEDGE_BITBUCKET_API_URL, default https://api.bitbucket.org/2.0
 	BitbucketURL           string // PLEDGE_BITBUCKET_URL, default https://bitbucket.org
+
+	// Pledge's own TLS. With a certificate and key the service listens on
+	// HTTPS with the hybrid preferred; otherwise it serves plain HTTP for a
+	// proxy in front of it to terminate.
+	TLSCert       string // PLEDGE_TLS_CERT_FILE
+	TLSKey        string // PLEDGE_TLS_KEY_FILE
+	SelfTLSStrict bool   // PLEDGE_SELF_TLS=strict: refuse every classical handshake, in and out
 }
 
 // GitHubOn, GitLabOn and BitbucketOn report which hosts are configured.
@@ -132,6 +140,21 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			return c, errors.New("PLEDGE_TEAM_PRICE_CENTS must be a whole number of cents")
 		}
 		c.TeamPrice = n
+	}
+	c.TLSCert, c.TLSKey = getenv("PLEDGE_TLS_CERT_FILE"), getenv("PLEDGE_TLS_KEY_FILE")
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		return c, errors.New("PLEDGE_TLS_CERT_FILE and PLEDGE_TLS_KEY_FILE must be set together")
+	}
+	switch getenv("PLEDGE_SELF_TLS") {
+	case "", "prefer":
+	case "strict":
+		c.SelfTLSStrict = true
+	default:
+		return c, errors.New("PLEDGE_SELF_TLS must be prefer or strict")
+	}
+	// A product that sells hybrid key exchange may not run with it off.
+	if selftls.HybridDisabled(getenv("GODEBUG")) {
+		return c, errors.New("GODEBUG contains tlsmlkem=0, which switches hybrid key exchange off for every connection Pledge makes; remove it")
 	}
 	if w := getenv("PLEDGE_WORKERS"); w != "" {
 		n, err := strconv.Atoi(w)
@@ -216,6 +239,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "pledge serve:", err)
 		return cli.Usage
 	}
+	selftls.Default.Strict = cfg.SelfTLSStrict
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv, svc, st, err := Build(ctx, cfg, logf)
@@ -243,8 +267,19 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		defer cancel()
 		hs.Shutdown(shut)
 	}()
-	logf("listening on %s with %d workers", ln.Addr(), cfg.Workers)
-	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	serve := func() error { return hs.Serve(ln) }
+	scheme := "http"
+	if cfg.TLSCert != "" {
+		hs.TLSConfig = selftls.Default.ServerConfig()
+		scheme = "https"
+		serve = func() error { return hs.ServeTLS(ln, cfg.TLSCert, cfg.TLSKey) }
+	}
+	mode := "hybrid preferred"
+	if cfg.SelfTLSStrict {
+		mode = "hybrid only"
+	}
+	logf("listening on %s://%s with %d workers; own TLS: %s", scheme, ln.Addr(), cfg.Workers, mode)
+	if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(stderr, "pledge serve:", err)
 		return cli.Failure
 	}

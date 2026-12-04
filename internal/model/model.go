@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/pledge-dev/pledge/internal/selftls"
 	"io"
 	"net/http"
 	"os"
@@ -202,7 +203,7 @@ func (o *OpenAICompat) Complete(ctx context.Context, req Request) (string, error
 
 func do(c *http.Client, req *http.Request) ([]byte, error) {
 	if c == nil {
-		c = &http.Client{Timeout: 5 * time.Minute}
+		c = selftls.Default.Client(5 * time.Minute)
 	}
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {

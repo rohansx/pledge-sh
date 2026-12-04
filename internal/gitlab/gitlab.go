@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/pledge-dev/pledge/internal/selftls"
 	"io"
 	"net/http"
 	"net/url"
@@ -46,7 +47,7 @@ func (c *Client) http() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return selftls.Default.Client(30 * time.Second)
 }
 
 // APIError is a non-2xx answer.

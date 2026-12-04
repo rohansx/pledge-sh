@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/pledge-dev/pledge/internal/selftls"
 	"html/template"
 	"io"
 	"net/http"
@@ -123,6 +124,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{name}/jobs/{id}", s.auth(s.jobJSON))
 	mux.HandleFunc("POST /repos/{owner}/{name}/plan", s.auth(s.postPlan))
 	mux.HandleFunc("GET /usage.csv", s.auth(s.usageCSV))
+	mux.HandleFunc("GET /self-tls.json", s.auth(func(w http.ResponseWriter, r *http.Request, _ string) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(selftls.Default.Seen())
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -291,7 +296,8 @@ func (s *Server) showIndex(w http.ResponseWriter, r *http.Request, csrf string, 
 		total.Unverified += c.Unverified
 		total.Recorded += c.Recorded
 	}
-	data := map[string]any{"Title": "Repositories", "Rows": rows, "Total": total, "CSRF": csrf, "Forges": s.registrable()}
+	data := map[string]any{"Title": "Repositories", "Rows": rows, "Total": total, "CSRF": csrf, "Forges": s.registrable(),
+		"Own": selftls.Default.Seen(), "OwnStrict": selftls.Default.Strict}
 	for k, v := range extra {
 		data[k] = v
 	}

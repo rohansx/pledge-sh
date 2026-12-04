@@ -170,6 +170,14 @@ Known misses: files whose names look like secrets (`credentials.py`, `*-tls-secr
 | Deployment files and other hosts | The Compose file and the Helm chart pass the GitLab and Bitbucket settings as optional values. Both still require the GitHub App settings; a GitLab-only deployment through them was not tried. |
 | Policy `pull_requests` | `max_open_per_repo`, `max_per_day`, `labels` and `reviewers` are applied. The daily limit counts a pull request updated in the last 24 hours like one opened, so it errs low. Labels and reviewers were tested against the fake GitHub only. |
 
+## Pledge's own connections
+
+Added 4 December 2026. The specification says Pledge's own services use the hybrid key exchange on every connection. Every HTTPS call to GitHub, GitLab, Bitbucket and a model back end, the database connection, and the optional HTTPS listener (`PLEDGE_TLS_CERT_FILE`, `PLEDGE_TLS_KEY_FILE`) now go through one package, `internal/selftls`. It offers X25519MLKEM768, SecP384r1MLKEM1024 and SecP256r1MLKEM768 first and records the group each handshake negotiated; the status page and `/self-tls.json` list them per peer. `PLEDGE_SELF_TLS=strict` offers only hybrid groups and TLS 1.3, and the service refuses to start with `GODEBUG=tlsmlkem=0`.
+
+Verified here, on the built binary: an OpenSSL 3.5 client negotiated X25519MLKEM768 with Pledge's listener; an OpenSSL 3.0 client got X25519 in the default mode and was refused in strict mode. Against the local PostgreSQL 16 the database connection negotiated P-256, because PostgreSQL's `ssl_ecdh_curve` defaults to prime256v1: **a deployment's database link is classical unless the database is configured for the hybrid**, and strict mode then refuses to start, saying so.
+
+Not covered: git's own HTTPS (clone and push run the `git` binary, whose TLS comes from the image's libcurl and OpenSSL, not from these settings); the Docker sidecar connection (plain TCP on loopback inside one network namespace); and which group github.com, gitlab.com, bitbucket.org or a model API would negotiate, since none of them was contacted.
+
 ## GitLab and Bitbucket Cloud
 
 Written 4 December 2026. **Neither gitlab.com, a self-managed GitLab, nor bitbucket.org has ever been contacted**: this environment cannot reach them, and no token for either existed. Everything in this section was verified against in-process stand-ins (`internal/gitlab/glfake`, `internal/bitbucket/bbfake`) that were written from the documentation by the same hand as the clients. They check the token, the required fields and the documented limits, and serve real git repositories; they cannot show where the documentation and the service disagree.

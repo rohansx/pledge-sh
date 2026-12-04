@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/pledge-dev/pledge/internal/selftls"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -275,5 +276,29 @@ func TestRecordPageAndEvidence(t *testing.T) {
 	}
 	if code, _ := e.get("/repos/acme/web/export/pdf"); code != 404 {
 		t.Fatal("unknown format")
+	}
+}
+
+// The status page shows the key exchange of Pledge's own connections, and a
+// classical one is called out. The JSON form needs sign-in too.
+func TestOwnConnectionsAreShown(t *testing.T) {
+	e := setup(t)
+	saved := selftls.Default
+	defer func() { selftls.Default = saved }()
+	selftls.Default = selftls.NewRecorded([]selftls.Conn{
+		{Direction: "outbound", Peer: "api.github.com", Group: "X25519MLKEM768", Hybrid: true, Count: 3},
+		{Direction: "outbound", Peer: "db.internal", Group: "CurveP256", Count: 1},
+	})
+	if code, _ := e.get("/self-tls.json"); code != http.StatusSeeOther {
+		t.Fatalf("unauthenticated JSON: %d", code)
+	}
+	e.login()
+	_, body := e.get("/")
+	if !strings.Contains(body, "api.github.com") || !strings.Contains(body, "X25519MLKEM768") || !strings.Contains(body, "db.internal") || !strings.Contains(body, "classical") {
+		t.Fatalf("own connections missing from the status page:\n%s", body)
+	}
+	code, js := e.get("/self-tls.json")
+	if code != 200 || !strings.Contains(js, `"peer":"db.internal"`) || !strings.Contains(js, `"hybrid":false`) {
+		t.Fatalf("%d %s", code, js)
 	}
 }

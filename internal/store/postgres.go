@@ -2,12 +2,18 @@ package store
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver "pgx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/pledge-dev/pledge/internal/selftls"
 
 	"github.com/pledge-dev/pledge/internal/finding"
 )
@@ -48,12 +54,40 @@ CREATE TABLE IF NOT EXISTS usage (
 
 // OpenPostgres connects and creates the schema if it is missing.
 func OpenPostgres(ctx context.Context, dsn string) (*Postgres, error) {
-	db, err := sql.Open("pgx", dsn)
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
+	// TLS to the database goes through Pledge's own settings: hybrid key
+	// exchange preferred, the negotiated group recorded, classical refused
+	// in strict mode. Certificate checks chosen by sslmode are kept.
+	own := func(tc *tls.Config, host string) {
+		if tc == nil {
+			return
+		}
+		sc := selftls.Default.ClientConfig(host)
+		tc.MinVersion, tc.CurvePreferences = sc.MinVersion, sc.CurvePreferences
+		prev := tc.VerifyConnection
+		tc.VerifyConnection = func(cs tls.ConnectionState) error {
+			if err := sc.VerifyConnection(cs); err != nil {
+				return err
+			}
+			if prev != nil {
+				return prev(cs)
+			}
+			return nil
+		}
+	}
+	own(cfg.TLSConfig, cfg.Host)
+	for _, fb := range cfg.Fallbacks {
+		own(fb.TLSConfig, fb.Host)
+	}
+	db := stdlib.OpenDB(*cfg)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
+		if selftls.Default.Strict && cfg.TLSConfig != nil && !strings.Contains(err.Error(), "selftls:") && strings.Contains(err.Error(), "tls") {
+			return nil, fmt.Errorf("handshake failed in strict mode, which offers only hybrid groups: %w", err)
+		}
 		return nil, err
 	}
 	// One advisory lock so replicas starting together do not race on DDL.

@@ -14,6 +14,10 @@ github:
   apiURL: https://api.github.com
   url: https://github.com
 
+# Pledge's own connections: prefer (hybrid first, classical accepted) or
+# strict (hybrid only; the database must support it too).
+selfTLS: prefer
+
 # Optional. Set the URL and add gitlab-token and gitlab-webhook-secret to the
 # Secret below. For Bitbucket Cloud add bitbucket-token and
 # bitbucket-webhook-secret to the Secret.
