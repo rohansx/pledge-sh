@@ -8,6 +8,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/pledge-dev/pledge/internal/harness"
+	"github.com/pledge-dev/pledge/internal/policy"
 	"github.com/pledge-dev/pledge/internal/stack"
 )
 
@@ -323,4 +325,37 @@ func (s *site) clientRigs(img string) ([]*stack.Rig, error) {
 		return nil, err
 	}
 	return append(rigs, rig), nil
+}
+
+// UpstreamClientRig runs an upstream TLS context that is not written as an
+// Envoy cluster, such as the backend TLS settings of an Envoy Gateway
+// resource, which the gateway turns into a cluster's UpstreamTlsContext.
+// common is the context's common_tls_context (tls_params, alpn_protocols)
+// as the caller rendered it. The cluster is pointed at the test servers in
+// the same way as clusters read from a bootstrap, and a request to the
+// plain-HTTP listener on 127.0.0.1:ClientPort is routed through it. note is
+// the first rig note; a sentence on how the request is routed is appended.
+func UpstreamClientRig(img, cluster string, common map[string]any, note string) (*stack.Rig, error) {
+	c := m{
+		"name": cluster,
+		"transport_socket": m{
+			"name": "envoy.transport_sockets.tls",
+			"typed_config": m{
+				"@type":              "type.googleapis.com/" + upstreamType,
+				"common_tls_context": m(common),
+			},
+		},
+	}
+	if _, err := pointAtTestServers(c); err != nil {
+		return nil, err
+	}
+	boot := m{"static_resources": m{"clusters": []any{c}, "listeners": []any{clientListener(cluster)}}}
+	return clientRigOf(img, boot, note+fmt.Sprintf(" A request to a plain-HTTP listener added on 127.0.0.1:%d was routed through that cluster, so Envoy dialled each of Pledge's test servers, which recorded the ClientHello it sent. No server the application talks to was contacted.", ClientPort), nil)
+}
+
+// AffectedServers names the upstreams an edited upstream context stops
+// reaching under the profile (see affectedServers). It is exported for
+// stacks whose settings become an Envoy upstream context.
+func AffectedServers(baseline *harness.Report, kx policy.KX) []string {
+	return affectedServers(baseline, kx)
 }

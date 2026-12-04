@@ -1,8 +1,9 @@
 // Package k8s finds TLS key exchange settings in Kubernetes manifests and
 // Helm values: the ingress-nginx controller ConfigMap (ssl-ecdh-curve,
 // ssl-protocols), the same keys under a chart's controller.config, Envoy
-// Gateway policies that carry TLS settings, and the age of the ingress-nginx
-// controller image.
+// Gateway policies that carry TLS settings, the age of the ingress-nginx
+// controller image, and Ingresses whose backend ingress-nginx dials over
+// TLS (backend.go).
 package k8s
 
 import (
@@ -83,6 +84,9 @@ type site struct {
 	curves, minV, maxV *yaml.Node
 
 	image *imageRef
+
+	// ingress-nginx backend TLS (backend.go)
+	nb *nginxBackend
 }
 
 func isYAML(rel string) bool {
@@ -305,6 +309,9 @@ func scanFile(rel string, data []byte) (sites []*site, images []imageRef) {
 func scan(r *repo.Repo) []*site {
 	var sites []*site
 	var images []imageRef
+	var backends []*site
+	var snippets []*snippetRef
+	var versions []versionRef
 	for _, rel := range r.Files() {
 		if !isYAML(rel) {
 			continue
@@ -316,7 +323,12 @@ func scan(r *repo.Repo) []*site {
 		s, im := scanFile(rel, data)
 		sites = append(sites, s...)
 		images = append(images, im...)
+		b, sn, v := scanBackends(rel, data)
+		backends = append(backends, b...)
+		snippets = append(snippets, sn...)
+		versions = append(versions, v...)
 	}
+	attachBackends(backends, snippets, versions)
 	nginx := 0
 	for _, s := range sites {
 		if s.kind != KindConfigMap && s.kind != KindHelmValues {
@@ -362,6 +374,7 @@ func scan(r *repo.Repo) []*site {
 			sites = append(sites, s)
 		}
 	}
+	sites = append(sites, backends...)
 	sort.SliceStable(sites, func(i, j int) bool {
 		if sites[i].rel != sites[j].rel {
 			return sites[i].rel < sites[j].rel

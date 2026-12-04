@@ -14,7 +14,7 @@ import (
 )
 
 // RecipeVersion changes whenever the edit logic changes.
-const RecipeVersion = "k8s-ingress-kx@1.0.0"
+const RecipeVersion = "k8s-ingress-kx@1.1.0"
 
 // Recipe implements stack.Fixer.
 func (Stack) Recipe() string { return RecipeVersion }
@@ -59,6 +59,8 @@ func setKey(s *site, node *yaml.Node, key, value string) ([]byte, error) {
 
 // Fix implements stack.Fixer.
 //
+// ingress-nginx backend TLS: see fixNginxBackend in backend.go.
+//
 // ingress-nginx. Precondition: the controller's OpenSSL has ML-KEM; a
 // release known to ship an older one is a blocker, because the project is
 // retired and Pledge knows no tag to move to. The edit: ssl-ecdh-curve
@@ -71,6 +73,9 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	s, err := findSite(r, ep.ID)
 	if err != nil {
 		return nil, err
+	}
+	if s.kind == KindNginxBackend {
+		return fixNginxBackend(r, s, ep, kx, fc)
 	}
 	ch := &stack.Change{}
 	where := "`" + s.rel + "`"
@@ -127,10 +132,11 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		ch.Files = []string{s.rel}
 		ch.Summary = fmt.Sprintf("Sets Envoy Gateway key exchange to %s under the %s profile.", strings.Join(want, ", "), kx.Profile)
 		ch.Notes = append(ch.Notes, "Envoy Gateway was not started. The change relies on Envoy Gateway copying ecdhCurves into Envoy's tls_params unchanged and on the Envoy build it deploys recognising these group names.")
-		if s.kind == KindBackendTLS {
-			ch.Notes = append(ch.Notes, "This is a client-side (backend) setting. The handshake harness tests servers, so this change was not verified by a handshake.")
-		}
 		ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+		if s.kind == KindBackendTLS {
+			ch.Notes = append(ch.Notes, "This is the gateway's connection to its backends. The settings were tested as the upstream TLS context of a cluster in stock Envoy, with Envoy Gateway's defaults (TLS 1.2 to 1.3) where a version is not written.", stack.OutboundNote)
+			ch.Affected = envoy.AffectedServers(fc.Baseline, kx)
+		}
 		return ch, nil
 	}
 

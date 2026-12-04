@@ -4,9 +4,9 @@ Last updated 4 December 2026. "Verified" below means a test in this repository r
 
 ## Evaluation set
 
-`pledge eval` runs 138 cases: 104 on 86 real repositories pinned by commit, and 34 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 83 cases expect a fix; 55 expect something else (33 blocked, 15 unverified, 7 ready).
+`pledge eval` runs 153 cases: 114 on 95 real repositories pinned by commit, and 39 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 92 cases expect a fix; 61 expect something else.
 
-Last full run, all 138 in one go (4 December 2026): **138 of 138 correct, 0 unsafe**, with no model configured (recipes and deterministic tracing only). The 30 cases added on 4 December (19 SSH user-key and client-config, 11 outbound Java, Rust and Envoy) had their expectations written before the engine ran; 4 disagreed on the first run, 3 were engine bugs fixed with tests, and one expectation was corrected with the reason recorded in the case.
+Last full run, all 138 in one go (4 December 2026): **138 of 138 correct, 0 unsafe**. The 15 Kubernetes backend cases added afterwards were run on their own (with the 4 older Kubernetes cases): 19 of 19 correct, 1 first-run disagreement in the expected diff text only, with no model configured (recipes and deterministic tracing only). The 30 cases added on 4 December (19 SSH user-key and client-config, 11 outbound Java, Rust and Envoy) had their expectations written before the engine ran; 4 disagreed on the first run, 3 were engine bugs fixed with tests, and one expectation was corrected with the reason recorded in the case.
 
 How the expectations were written matters more than the score:
 
@@ -51,7 +51,7 @@ Measured facts worth knowing:
 
 Not done or not verified in version 1:
 
-- **Outbound (client) TLS** in Go, Node.js, Python, Java, Rust and Envoy upstream clusters is now proved by extraction; see the section "Outbound (client) TLS". Kubernetes backend TLS is the one outbound kind still detected only, ending as "unverified"; a Java client behind the BouncyCastle JSSE provider and a setting whose side cannot be told also end there.
+- **Outbound (client) TLS** in Go, Node.js, Python, Java, Rust and Envoy upstream clusters, and Kubernetes backend TLS (ingress-nginx `backend-protocol: HTTPS`, Envoy Gateway `backendTLS`), is now proved by extraction; see the section "Outbound (client) TLS". Still "unverified": an ingress-nginx GRPCS backend, an Envoy Gateway `BackendTLSPolicy` on its own (not detected), a Java client behind the BouncyCastle JSSE provider, and a setting whose side cannot be told.
 - The AWS post-quantum policy names were checked on 3 December 2026 against the `SslPolicy` enum of the AWS CDK (AWS's own repository), not against the AWS user guide, which could not be fetched from this environment. Both names Pledge writes exist. Two things that check showed and that were left as they are: the FIPS policy Pledge writes (`ELBSecurityPolicy-TLS13-1-2-FIPS-PQ-2025-09`) is not the one AWS recommends for FIPS (`ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09`), and a TLS 1.3-only post-quantum policy exists (`ELBSecurityPolicy-TLS13-1-3-PQ-2025-09`) that Pledge's list does not use.
 - Google Cloud and Azure load balancers: found and explained, see the next section. Nothing is proved against either cloud.
 - GitLab and Bitbucket Cloud: built, but they have never met the real services; see "GitLab and Bitbucket Cloud" below.
@@ -180,8 +180,70 @@ Not verified, and limits a reviewer should know, beyond those listed above for G
 - **Java:** the test client is a bare `SSLSocket`. `HttpClient`, `RestTemplate`, OkHttp and IBM MQ reach JSSE through the same defaults, but their own TLS options are not carried. A property set with `System.setProperty` is passed as a `-D` flag, which matches only if the code runs before the first TLS connection. A client behind a non-JDK provider (BouncyCastle JSSE) has no rig.
 - **Rust:** only the groups, provider and rustls release are carried. Cargo's feature unification across the whole dependency graph is not resolved, and the repository's own binary is never built. One candidate repository (ccusage) was left out: its `ClientConfig` is only in test code and its manifest is a workspace, so the direction is undetermined and there is no rig.
 - **Envoy:** the full rig changes the copy (address, certificates, validation, control plane and admin removed), so it proves the cluster's TLS settings in the repository's bootstrap, not that bootstrap as deployed. It is deterministic in practice (each test server is a new host, and Envoy is not restarted), but it depends on Envoy's original-destination header. When the copy does not start (missing SDS files, Lua scripts, other runtime files), the extract rig runs the cluster alone. A cluster that is not named, or a context outside a cluster, has no rig.
-- **Kubernetes backend TLS** (ingress controllers' upstream settings) is still detected only.
+- **Kubernetes backend TLS** is now proved; see the next section.
 - Every Java, Rust and Envoy proof above ran on a test image or a generated client. The repositories' own images and binaries were never run.
+
+### Kubernetes backend TLS
+
+Added 4 December 2026. The ingress controller's own connection to the Service behind an Ingress or route now goes through baseline, fix and proof with the same client suite. Pins are in `internal/realrepo/pins_k8sbackend.go`, cases in `internal/eval/cases_k8sbackend.go`, code in `internal/stacks/k8s/backend.go` and `rig.go`.
+
+What ingress-nginx exposes, read in its source at tag `controller-v1.15.1` (commit `0a5901f3c64f11e92e487799b8da3f00cca37515`), not from memory:
+
+- `internal/ingress/annotations/proxyssl/main.go`: the `proxy-ssl-*` annotations are `secret`, `ciphers`, `protocols`, `name`, `verify`, `verify-depth` and `server-name`. **They are parsed only when `proxy-ssl-secret` is set**; without it every other `proxy-ssl-*` annotation is ignored. `proxy-ssl-protocols` defaults to `TLSv1.2` (and falls back to it when the value does not match `^(TLSv1\.2|TLSv1\.3| )*$`), so an Ingress with a secret and no protocols annotation talks TLS 1.2 only to its backend.
+- `rootfs/etc/nginx/template/nginx.tmpl`: `proxy_ssl_ciphers`, `proxy_ssl_protocols`, `proxy_ssl_verify` and `proxy_ssl_verify_depth` are rendered only when the Secret yields a CA file. **No `proxy_ssl_conf_command` is rendered, and no annotation or ConfigMap key sets the upstream groups** (`ssl-ecdh-curve` is the server side only).
+- `internal/ingress/controller/config/config.go`: the only route is a snippet. The `configuration-snippet` and `server-snippet` annotations are rated Critical and dropped unless `allow-snippet-annotations` is `"true"` (default false) and `annotations-risk-level` is `Critical` (default `High`). The ConfigMap's `http-snippet`, `server-snippet` and `location-snippet` are not gated.
+- A GRPCS backend is dialled with `grpc_pass`, which the `proxy_ssl_*` directives do not configure.
+- nginx's own default `proxy_ssl_protocols` (`ngx_http_proxy_module.c`): `TLSv1 TLSv1.1 TLSv1.2` in 1.21.6, with TLS 1.3 added in 1.25.5 and 1.27.1.
+
+Which controllers can offer the hybrid at all: for every `controller-v1.*` tag from 1.8.0 to 1.15.1, `images/nginx/rootfs/Dockerfile` and `build.sh` at the tag give the base image's Alpine release and nginx version, and Alpine's `main/openssl/APKBUILD` (alpinelinux/aports, N-stable branches) the OpenSSL. Releases v1.11.8, v1.12.4 to v1.12.8 and v1.13.0 to v1.15.1 are built on Alpine 3.22 or 3.23 with OpenSSL 3.5; earlier 1.x releases on OpenSSL 3.3 or older. Chart 4.N.M (N of 10 or more) carries controller 1.N.M. The table is in `backend.go`; it is used for backend endpoints only (the inbound ConfigMap endpoints still know only 0.x). **No controller image was pulled to confirm it.**
+
+What Pledge does with an ingress-nginx backend:
+
+| Situation | Outcome |
+|---|---|
+| A `proxy_ssl_conf_command Groups/Curves` line in a snippet on the Ingress, or in the controller ConfigMap's `http-snippet` | The value is changed in place (the ConfigMap change is noted as controller-wide); `proxy-ssl-protocols` gains TLSv1.3 where a secret makes it apply |
+| A block-literal `configuration-snippet` or `server-snippet` already on the Ingress, without the line | The line is added to it, with a note that snippets must be allowed |
+| No snippet | **Blocked**, naming that no supported key sets upstream groups, the snippet route and its gates, whether the controller named in the repository has OpenSSL 3.5 (and so offers the hybrid by default when TLS 1.3 is allowed), and that `proxy-ssl-protocols` keeps TLS 1.3 off where it does |
+| A controller release known to ship OpenSSL 3.3 or older | Blocked, naming the releases built with OpenSSL 3.5 |
+| GRPCS | Unverified: no rig |
+
+How it is proved. Neither controller is started. For ingress-nginx, the directives the controller would render for the Ingress (`proxy_ssl_protocols`, `proxy_ssl_ciphers`, `proxy_ssl_server_name` when a secret is set; the default protocol list of the controller's nginx when the release is known; the `proxy_ssl_conf_command` line of the snippet) go into a `location` with `proxy_pass https://$http_x_pledge_upstream` on stock nginx:1.29 (OpenSSL 3.5). Each request names a test server, so one nginx reaches all seven; verification uses the throwaway CA and session reuse is off. For Envoy Gateway (`EnvoyProxy spec.backendTLS`, `Backend spec.tls`), the settings become the upstream TLS context of one cluster on stock Envoy 1.37 through the Envoy client rig, with Envoy Gateway's defaults where a version is not written: TLS 1.2 to 1.3 (read in envoyproxy/gateway v1.10.0, commit `02e9f89d1c1dc16b723de48fa3289dfa413a6e01`, `internal/gatewayapi/backendtlspolicy.go`), which matters because an Envoy upstream context without a maximum sends TLS 1.2 ClientHellos.
+
+Verified on real repositories (aligned profile):
+
+| Repository and setting | Baseline (stock image) | Result |
+|---|---|---|
+| macgregor/homelab, `kube/app/synology-dsm/network.yml`, proxy-ssl-secret, `proxy-ssl-protocols: "TLSv1.2"`; chart 4.15.1 (v1.15.1, OpenSSL 3.5) | TLS 1.2 ClientHello only; `KX-TLS12-ONLY` confirmed | Blocked, no change |
+| Ferlab-Ste-Justine/kvm-dev-orchestrations, `minio/ingress.yml`, proxy-ssl-secret, no protocols | The controller's default `TLSv1.2`; `KX-TLS12-ONLY` | Blocked |
+| bharathMoger18/k8s-campuscart, `k8s/ingress.yaml`, the same pattern | `KX-TLS12-ONLY` | Blocked |
+| ilpanich/axiam, `k8s/ingress.yml`, `proxy-ssl-protocols: "TLSv1.3"` | Hybrid offered and negotiated, but the list is OpenSSL's default; `KX-PROFILE-MISMATCH` | Blocked |
+| seanchatmangpt/erlmcp, `k8s/ingress.yaml`, `erlmcp-ingress`: proxy-ssl-* without a secret (ignored), with a configuration-snippet | Offers X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072 with shares for the hybrid and X25519 | **Fixed** in one attempt: `proxy_ssl_conf_command Groups X25519MLKEM768/secp384r1;` added to the snippet |
+| seanchatmangpt/erlmcp, `erlmcp-internal-ingress`, no snippet | The same default list | Blocked |
+| m00nwtchr/homelab-cluster, `envoyproxy.yaml`, `backendTLS.ecdhCurves [X25519, P-256, P-384]` | Offers exactly those, X25519 negotiated | Fixed in one attempt |
+| ewatkins/talos-cluster, `envoyproxy-internal.yaml`, the same list as a quoted flow list | `KX-CLIENT-PINNED` | Fixed in one attempt, style kept |
+| roib20/homelab-as-code, `envoyproxy.yaml`, TLS 1.3 only, no curves | Envoy's default: X25519, P-256, no hybrid | Fixed in one attempt (`ecdhCurves` added) |
+| USA-RedDragon/home-cluster-flux, `public/proxy.yaml`, ALPN and TLS 1.2 to 1.3, no curves | The same default | Fixed in one attempt |
+
+Seeded trees, because no real repository with the pattern was found (the first 40 of 52 results of a GitHub code search for `proxy_ssl_conf_command` in YAML files held no Ingress using it): a configuration-snippet with `proxy_ssl_conf_command Curves X25519:prime256v1` (fixed in place), a controller ConfigMap `http-snippet` with controller v1.13.0 (fixed in the ConfigMap), the same snippet with controller v1.12.1 (blocked: OpenSSL 3.3), a GRPCS backend (unverified), and an Envoy Gateway `Backend` held to TLS 1.2 (fixed).
+
+The 15 cases, `k8s-backend-*`, scored 15 of 15 correct, 0 unsafe, and with the 4 older `k8s-ingress-*` cases `-filter k8s` scored 19 of 19. They are not in the totals at the top of this file.
+
+First-run disagreements (expectations written before the first run): 1 of 15. `k8s-backend-eg-m00nwtchr` expected the diff to contain `+      - P-384`, which a line diff cannot show because P-384 was already the last item of the list; the status, finding and resulting list matched, and only the diff text of the expectation was corrected (the reason is in its `Why`). The existing engine test for the seeded EnvoyProxy `backendTLS` now expects a proof (fixed) instead of "unverified".
+
+Measured facts:
+
+- nginx 1.29 (OpenSSL 3.5) as an upstream client with no group setting offers X25519MLKEM768, X25519, P-256, X448, P-384, P-521, ffdhe2048, ffdhe3072, with key shares for X25519MLKEM768 and X25519, and negotiates the hybrid. With `proxy_ssl_conf_command Groups X25519MLKEM768/secp384r1` it sends one share, for the hybrid, reaches a classical-only server with P-384, and refuses a TLS 1.2 server's P-256 ECDSA certificate (C7), as other OpenSSL clients do.
+- An Envoy 1.37 upstream with `[X25519, P-256, P-384]` offers exactly those with one X25519 share and negotiates X25519. Without curves the roib20 and USA-RedDragon baselines failed C1 (no hybrid), consistent with the default measured for the Envoy client rigs above (X25519, P-256).
+
+Not verified, and limits a reviewer should know:
+
+- **No ingress controller and no Envoy Gateway was run.** The proofs show what stock nginx 1.29 and stock Envoy 1.37 offer with the rendered settings; the controller's own nginx (1.27.1 in v1.13 to v1.15) and OpenSSL, and the Envoy build a gateway deploys, were not tested, and the release-to-OpenSSL table comes from build files, not from a pulled image.
+- The ingress-nginx rig assumes a `proxy-ssl-secret` Secret holds `ca.crt` (the template renders the protocols only then); the Secret is never read.
+- Whether snippet annotations are allowed on the cluster (`allow-snippet-annotations`, `annotations-risk-level`) cannot be seen from a repository; the fixed erlmcp Ingress already carried a snippet, which is the only evidence.
+- Precedence between several snippets (an Ingress snippet and a ConfigMap `location-snippet` both setting the groups) is not worked out; with different controller-wide lists the endpoint is left without a group source and says so.
+- Ingresses written inside Helm templates or values (`ingress.annotations`) are not read; only YAML that parses as an `Ingress` object is.
+- A GRPCS backend has no rig, and a Gateway API `BackendTLSPolicy` on its own is not detected (it carries no group setting; Envoy Gateway then applies the `EnvoyProxy` settings or Envoy's defaults).
+- No backend Service the clusters really talk to was contacted.
 
 ## Version 2: SSH
 

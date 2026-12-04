@@ -3,7 +3,10 @@ package k8s
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/repo"
@@ -51,14 +54,20 @@ var envoyVersion = map[string]string{"1.0": "TLSv1_0", "1.1": "TLSv1_1", "1.2": 
 //
 //	extract  ingress-nginx keys as nginx directives on stock nginx
 //	extract  Envoy Gateway TLS settings as tls_params on stock Envoy
+//	extract  ingress-nginx backend TLS as proxy_ssl_* directives on stock
+//	         nginx, driven as a client (backend.go)
+//	extract  Envoy Gateway backend TLS settings as an upstream cluster on
+//	         stock Envoy, driven as a client
 func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 	s, err := findSite(r, ep.ID)
 	if err != nil {
 		return nil, err
 	}
 	switch s.kind {
+	case KindNginxBackend:
+		return s.backendRig(ep)
 	case KindBackendTLS:
-		return nil, &stack.ErrNoRig{Reason: "this is a client-side (backend) TLS setting. The handshake harness tests servers, so what the proxy offers as a client cannot be measured yet."}
+		return s.gatewayBackendRig(ep)
 	case KindImage:
 		return nil, &stack.ErrNoRig{Reason: "only the ingress-nginx controller image was found, and the controller cannot run without a Kubernetes cluster."}
 	case KindClientTLS:
@@ -121,4 +130,76 @@ func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 		// the controller's, and must not be recorded as the endpoint's.
 		Notes: []string{fmt.Sprintf("extract: tested ssl-protocols and ssl-ecdh-curve as nginx directives in a minimal server on stock %s; the ingress-nginx controller itself was not started, so its nginx build, its OpenSSL version and its other settings were not tested.", img)},
 	}}, nil
+}
+
+// gatewayBackendRig runs Envoy Gateway backend TLS settings (EnvoyProxy
+// spec.backendTLS, Backend spec.tls) as the upstream context of a cluster in
+// stock Envoy, driven as a client.
+//
+// Envoy Gateway sets the minimum to TLS 1.2 and the maximum to TLS 1.3 when
+// they are not written (envoyproxy/gateway v1.10.0, commit
+// 02e9f89d1c1dc16b723de48fa3289dfa413a6e01, internal/gatewayapi/
+// backendtlspolicy.go), and copies minVersion, maxVersion, ciphers,
+// ecdhCurves and alpnProtocols into the cluster's tls_params unchanged
+// (internal/xds/translator/listener.go, buildTLSParams). The defaults are
+// written into the rig because an Envoy upstream context without a maximum
+// sends TLS 1.2 ClientHellos.
+func (s *site) gatewayBackendRig(ep finding.Endpoint) ([]*stack.Rig, error) {
+	img := envoy.DefaultImage
+	if t := ep.Attrs["test_image"]; t != "" {
+		img = t
+	}
+	params := map[string]any{"tls_minimum_protocol_version": "TLSv1_2", "tls_maximum_protocol_version": "TLSv1_3"}
+	var carried []string
+	if len(s.ep.Groups) > 0 {
+		var raw []any
+		for _, c := range s.curves.Content {
+			raw = append(raw, scalarText(c))
+		}
+		params["ecdh_curves"] = raw
+		carried = append(carried, "ecdhCurves")
+	}
+	for key, n := range map[string]*yaml.Node{"tls_minimum_protocol_version": s.minV, "tls_maximum_protocol_version": s.maxV} {
+		if n == nil {
+			continue
+		}
+		v := envoyVersion[strings.TrimSpace(scalarText(n))]
+		if v == "" {
+			return nil, &stack.ErrNoRig{Reason: fmt.Sprintf("the TLS version %q is not one Envoy Gateway accepts, so it was not put into a test configuration. No handshake was run.", scalarText(n))}
+		}
+		params[key] = v
+	}
+	if s.minV != nil {
+		carried = append(carried, "minVersion")
+	}
+	if s.maxV != nil {
+		carried = append(carried, "maxVersion")
+	}
+	common := map[string]any{"tls_params": params}
+	for key, to := range map[string]string{"ciphers": "cipher_suites", "alpnProtocols": "alpn_protocols"} {
+		_, v := mapGet(s.cfg, key)
+		if v = deref(v); v != nil && v.Kind == yaml.SequenceNode {
+			var list []any
+			for _, c := range v.Content {
+				list = append(list, scalarText(c))
+			}
+			if to == "cipher_suites" {
+				params[to] = list
+			} else {
+				common[to] = list
+			}
+			carried = append(carried, key)
+		}
+	}
+	sort.Strings(carried)
+	what := "no TLS parameters of its own"
+	if len(carried) > 0 {
+		what = strings.Join(carried, ", ")
+	}
+	note := fmt.Sprintf("extract: tested the backend TLS settings of %s (%s) as the upstream TLS context of one cluster in a minimal bootstrap on stock %s, carrying %s, with Envoy Gateway's defaults (TLS 1.2 to 1.3) where a version is not written. Envoy Gateway itself was not started, and the Envoy build it deploys may differ. The backend's address, client certificate and validation were replaced by the test servers and trust in their throwaway CA.", s.ep.Name, s.rel, img, what)
+	rig, err := envoy.UpstreamClientRig(img, "pledge_backend", common, note)
+	if err != nil {
+		return nil, err
+	}
+	return []*stack.Rig{rig}, nil
 }

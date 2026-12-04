@@ -7,6 +7,7 @@ import (
 
 	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/fix"
+	"github.com/pledge-dev/pledge/internal/harness"
 	"github.com/pledge-dev/pledge/internal/policy"
 	"github.com/pledge-dev/pledge/internal/realrepo"
 	"github.com/pledge-dev/pledge/internal/sandbox"
@@ -118,9 +119,16 @@ func TestEngineFixesClientTrafficPolicy(t *testing.T) {
 	if !strings.HasPrefix(out.RigNotes[0], "extract:") || !strings.Contains(out.RigNotes[0], "Envoy Gateway itself was not started") {
 		t.Errorf("rig notes: %v", out.RigNotes)
 	}
-	// A backend (client-side) setting has no rig.
+	// A backend (client-side) setting is run as an upstream cluster and
+	// judged by the client suite.
 	out = engine(t, dir, named(t, dir, "proxy"))
-	if out.Status != fix.Unverified || out.Diff != "" {
-		t.Errorf("backend TLS: %s", out.Status)
+	if out.Status != fix.Fixed || !harness.IsClientReport(out.After) || !out.After.Pass {
+		t.Fatalf("backend TLS: %s %s", out.Status, out.Blocker)
+	}
+	if c1, _ := out.Before.Test("C1"); c1.Pass || c1.Observed != "P-256" {
+		t.Errorf("backend TLS baseline C1: %+v", c1)
+	}
+	if !strings.Contains(out.Diff, "+    ecdhCurves: [X25519MLKEM768, P-384]") {
+		t.Errorf("backend TLS diff:\n%s", out.Diff)
 	}
 }
