@@ -4,9 +4,9 @@ Last updated 4 December 2026. "Verified" below means a test in this repository r
 
 ## Evaluation set
 
-`pledge eval` runs 107 cases: 84 on 71 real repositories pinned by commit, and 23 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 69 cases expect a fix; 38 expect something else (19 blocked, 14 unverified, 5 ready).
+`pledge eval` runs 108 cases: 84 on 71 real repositories pinned by commit, and 24 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 70 cases expect a fix; 38 expect something else (19 blocked, 14 unverified, 5 ready).
 
-Last full run, all 107 in one go: **107 of 107 correct, 0 unsafe**, with no model configured (recipes and deterministic tracing only).
+Last full run, all 108 in one go (4 December 2026): **108 of 108 correct, 0 unsafe**, with no model configured (recipes and deterministic tracing only).
 
 How the expectations were written matters more than the score:
 
