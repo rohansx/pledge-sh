@@ -103,8 +103,12 @@ fn serve(config: Arc<rustls::ServerConfig>, mut stream: TcpStream) {
     if let Some(group) = conn.negotiated_key_exchange_group() {
         let name = format!("{:?}", group.name());
         let version = format!("{:?}", conn.protocol_version());
+        // One write per line: connections are served on their own threads,
+        // and writeln! issues several writes that interleave between them.
+        // A single short write to an O_APPEND file is not split.
+        let line = format!("{} {} {}\n", version, name, canonical(&name));
         if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(LOG) {
-            let _ = writeln!(log, "{} {} {}", version, name, canonical(&name));
+            let _ = log.write_all(line.as_bytes());
         }
     }
     let mut tls = rustls::Stream::new(&mut conn, &mut stream);

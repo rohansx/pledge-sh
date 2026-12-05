@@ -153,6 +153,9 @@ func TestMeasuredRustls(t *testing.T) {
 				}
 				if s1, ok := rep.Test("S1"); !ok || !s1.Pass {
 					t.Errorf("%s: the server's own log does not agree with the client: %+v", p, s1)
+					if i := strings.Index(rep.Transcripts, "### S1 server log"); i >= 0 {
+						t.Logf("S1 log (%d bytes): %q", len(rep.Transcripts)-i, rep.Transcripts[i:min(len(rep.Transcripts), i+600)])
+					}
 				}
 				want := false
 				for _, w := range c.passes {

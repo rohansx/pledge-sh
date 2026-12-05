@@ -6,7 +6,7 @@ Last updated 4 December 2026. "Verified" below means a test in this repository r
 
 `pledge eval` runs 158 cases: 116 on 97 real repositories pinned by commit, and 42 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 95 cases expect a fix; 63 expect something else.
 
-Last full run, all 138 in one go (4 December 2026): **138 of 138 correct, 0 unsafe**. The 20 Kubernetes backend cases added afterwards were run on their own: 20 of 20 correct on 5 December after GRPCS backends gained a rig and BackendTLSPolicy was detected (the 4 policy cases, expectations written first, agreed on the first run; earlier, with the 4 older Kubernetes cases, 19 of 19), 1 first-run disagreement in the expected diff text only, with no model configured (recipes and deterministic tracing only). The 30 cases added on 4 December (19 SSH user-key and client-config, 11 outbound Java, Rust and Envoy) had their expectations written before the engine ran; 4 disagreed on the first run, 3 were engine bugs fixed with tests, and one expectation was corrected with the reason recorded in the case.
+Last full run, all 158 in one go (5 December 2026, after the ingress-nginx release table was measured on the real controller images): **158 of 158 correct, 0 unsafe**, 1010 seconds, with no model configured (recipes and deterministic tracing only). The 20 Kubernetes backend cases had been added since the previous full run (138 of 138 on 4 December); the 4 BackendTLSPolicy cases, expectations written first, agreed on the first run. The 30 cases added on 4 December (19 SSH user-key and client-config, 11 outbound Java, Rust and Envoy) had their expectations written before the engine ran; 4 disagreed on the first run, 3 were engine bugs fixed with tests, and one expectation was corrected with the reason recorded in the case.
 
 How the expectations were written matters more than the score:
 
@@ -159,7 +159,7 @@ Verified on real repositories:
 
 Seeded trees, because no real repository with the pattern was found: a `setNamedGroups` client on eclipse-temurin:21 (the change moves the image to eclipse-temurin:27), a JDK 25 client with `-Djdk.tls.client.protocols=TLSv1.2` (both properties change), and an Envoy cluster under `cnsa2` (blocked: Envoy 1.37 refuses `SecP384r1MLKEM1024`).
 
-The 11 cases, `client-java-*`, `client-rust-*` and `client-envoy-*`, scored 11 of 11 correct, 0 unsafe, run per stack with `-filter`. All `java`, `rust` and `envoy` cases, old and new, also scored correct (10, 10 and 8). They are not in the totals at the top of this file.
+The 11 cases, `client-java-*`, `client-rust-*` and `client-envoy-*`, scored 11 of 11 correct, 0 unsafe, run per stack with `-filter`. All `java`, `rust` and `envoy` cases, old and new, also scored correct (10, 10 and 8), and all are in the full run at the top of this file. The Rust rig's test server wrote each log line in several writes, so under load two connections' lines interleaved (`X25519MLKEM768X25519MLKEM768`); a substring check had hidden it. It now writes each line in one append, and the server-log check (S1) matches whole group names or codepoints.
 
 First-run disagreements (expectations were written before each run):
 
@@ -233,7 +233,7 @@ Verified on real repositories (aligned profile):
 
 Seeded trees, because no real repository with the pattern was found (the first 40 of 52 results of a GitHub code search for `proxy_ssl_conf_command` in YAML files held no Ingress using it): a configuration-snippet with `proxy_ssl_conf_command Curves X25519:prime256v1` (fixed in place), a controller ConfigMap `http-snippet` with controller v1.13.0 (fixed in the ConfigMap), the same snippet with controller v1.12.1 (blocked: OpenSSL 3.3), a bare GRPCS backend (blocked: no snippet), a GRPCS backend with `grpc_ssl_conf_command` in its snippet (fixed in place), and an Envoy Gateway `Backend` held to TLS 1.2 (fixed).
 
-The 20 cases, `k8s-backend-*`, scored 20 of 20 correct on 5 December (15 of 15 before the GRPCS snippet and BackendTLSPolicy cases were added), 0 unsafe, and with the 4 older `k8s-ingress-*` cases `-filter k8s` scored 19 of 19. They are not in the totals at the top of this file.
+The 20 cases, `k8s-backend-*`, scored 20 of 20 correct on 5 December (15 of 15 before the GRPCS snippet and BackendTLSPolicy cases were added), 0 unsafe; `-filter k8s` scores 24 of 24, and they are in the full run at the top of this file.
 
 First-run disagreements (expectations written before the first run): 1 of 15. `k8s-backend-eg-m00nwtchr` expected the diff to contain `+      - P-384`, which a line diff cannot show because P-384 was already the last item of the list; the status, finding and resulting list matched, and only the diff text of the expectation was corrected (the reason is in its `Why`). The existing engine test for the seeded EnvoyProxy `backendTLS` now expects a proof (fixed) instead of "unverified".
 
