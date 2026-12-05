@@ -195,8 +195,8 @@ func (sc *scanResult) dockerfileFor(rel string) (*image.Dockerfile, string) {
 
 // OpenSSHOfImage returns the OpenSSH version a base image's package manager
 // installs, when known. It only steers the first classification; the
-// sandbox reads the real version from the running sshd. The Ubuntu 24.04 and
-// 26.04 entries were read from real containers.
+// sandbox reads the real version from the running sshd. The Ubuntu entries
+// were read from real containers; Debian and Alpine are package lists.
 func OpenSSHOfImage(ref string) string {
 	ref = strings.TrimPrefix(strings.TrimPrefix(ref, "docker.io/"), "library/")
 	name, tag, _ := strings.Cut(ref, ":")
@@ -205,7 +205,7 @@ func OpenSSHOfImage(ref string) string {
 		return tag
 	case "ubuntu":
 		return map[string]string{"20.04": "8.2p1", "focal": "8.2p1", "22.04": "8.9p1", "jammy": "8.9p1", "24.04": "9.6p1", "noble": "9.6p1",
-			"25.04": "9.9p1", "plucky": "9.9p1", "25.10": "10.0p1", "26.04": "10.2p1", "resolute": "10.2p1"}[tag]
+			"25.04": "9.9p1", "plucky": "9.9p1", "25.10": "10.0p2", "questing": "10.0p2", "26.04": "10.2p1", "resolute": "10.2p1"}[tag]
 	case "debian":
 		switch {
 		case strings.Contains(tag, "trixie") || strings.HasPrefix(tag, "13"):

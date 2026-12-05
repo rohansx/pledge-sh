@@ -149,7 +149,7 @@ func Classify(ep finding.Endpoint, pol *policy.Policy, _ policy.KX) finding.Find
 			f.Code = finding.SSHTooOld
 			f.Message = fmt.Sprintf("OpenSSH %s has no ssh-mldsa44-ed25519 host keys (final in 10.6); it refuses to start if the name is configured.", ep.StackVersion)
 			if v >= 1004 {
-				f.Message += " 10.4 and 10.5 only have an experimental @openssh.com variant whose keys must be regenerated."
+				f.Message += " 10.4 and 10.5 only have the experimental ssh-mldsa44-ed25519@openssh.com type; OpenSSH 10.6 refuses to load its keys, so they must be regenerated (measured on builds of 10.4p1, 10.5p1 and 10.6p2)."
 			}
 			f.Fix = "Move to OpenSSH 10.6 or newer, then add the hybrid host key."
 		default:

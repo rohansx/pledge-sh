@@ -119,6 +119,9 @@ func keygenSupport(k keygenSite) string {
 		return "no: the Terraform tls provider generates RSA, ECDSA and ED25519 keys only"
 	case strings.HasSuffix(k.keyType, "-sk"):
 		return "no: OpenSSH 10.6 has no security-key variant of ssh-mldsa44-ed25519"
+	case known && v >= 1004 && v < policy.SSHMinHostKey:
+		// Measured on builds of V_10_4_P1 and V_10_5_P1 (5 December 2026).
+		return "no: ssh-keygen " + k.ro.Version + " accepts -t mldsa44-ed25519 but writes the experimental ssh-mldsa44-ed25519@openssh.com key, which OpenSSH 10.6 refuses to load (10.6 or newer)"
 	case known && v < policy.SSHMinHostKey:
 		return "no: ssh-keygen " + k.ro.Version + " has no mldsa44-ed25519 (10.6 or newer)"
 	case !known:

@@ -24,14 +24,16 @@ type runsOn struct {
 	Image string // the image, for Dockerfiles and CI containers
 }
 
-// Releases whose OpenSSH package version Pledge knows. Ubuntu 24.04 and
-// 26.04 were read from real containers; the others are the versions the
-// distributions list for their packages.
+// Releases whose OpenSSH package version Pledge knows. Ubuntu 20.04, 22.04,
+// 24.04, 25.04, 25.10 and 26.04 were read from real containers (`ssh -V`
+// after installing openssh-client; 5 December 2026 for all but 24.04 and
+// 26.04); the others are the versions the distributions list for their
+// packages, since their mirrors are not reachable from this environment.
 var debianCodenames = map[string]string{"buster": "7.9p1", "bullseye": "8.4p1", "bookworm": "9.2p1", "trixie": "10.0p1",
 	"10": "7.9p1", "11": "8.4p1", "12": "9.2p1", "13": "10.0p1"}
 var ubuntuCodenames = map[string]string{"xenial": "7.2p2", "bionic": "7.6p1", "focal": "8.2p1", "jammy": "8.9p1", "noble": "9.6p1",
-	"plucky": "9.9p1", "questing": "10.0p1", "resolute": "10.2p1",
-	"16.04": "7.2p2", "18.04": "7.6p1", "20.04": "8.2p1", "22.04": "8.9p1", "24.04": "9.6p1", "25.04": "9.9p1", "25.10": "10.0p1", "26.04": "10.2p1"}
+	"plucky": "9.9p1", "questing": "10.0p2", "resolute": "10.2p1",
+	"16.04": "7.2p2", "18.04": "7.6p1", "20.04": "8.2p1", "22.04": "8.9p1", "24.04": "9.6p1", "25.04": "9.9p1", "25.10": "10.0p2", "26.04": "10.2p1"}
 var elReleases = map[string]string{"6": "5.3p1", "7": "7.4p1", "8": "8.0p1", "9": "8.7p1"}
 
 func lowest(a, b string) string {
