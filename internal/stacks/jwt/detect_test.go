@@ -360,3 +360,42 @@ func TestDetectNodeCrossFileConstant(t *testing.T) {
 		}
 	}
 }
+
+// dell/omnia decides its algorithm twice: a dataclass field default and the
+// default of the JWT_ALGORITHM environment variable.
+func TestDetectPythonFieldAndEnvDefault(t *testing.T) {
+	_, eps := detectPin(t, realrepo.DellOmnia)
+	var got []string
+	for _, r := range rows(eps) {
+		if strings.HasPrefix(r, "src/build_stream/app/api/auth/jwt_handler.py:") {
+			got = append(got, r)
+		}
+	}
+	same(t, got, []string{
+		"src/build_stream/app/api/auth/jwt_handler.py:67 RS256 python/PyJWT constant ? | AUTH-JWT-CLASSICAL blocked",
+		"src/build_stream/app/api/auth/jwt_handler.py:83 RS256 python/PyJWT default ? | AUTH-JWT-CLASSICAL blocked",
+	})
+	for _, e := range eps {
+		if e.Line == 83 && e.File == "src/build_stream/app/api/auth/jwt_handler.py" && !strings.Contains(e.Attrs["detail"], "JWT_ALGORITHM") {
+			t.Errorf("detail: %q", e.Attrs["detail"])
+		}
+	}
+}
+
+// A pydantic settings class and a module-level environment default, each
+// read from another module.
+func TestCrossFileSettingsClassAndEnv(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/config.py": "import os\nfrom pydantic_settings import BaseSettings\n\nclass Settings(BaseSettings):\n    JWT_ALGORITHM: str = \"RS256\"\n    algorithm_note: str = \"none\"\n\nsettings = Settings()\nREFRESH_ALG = os.environ.get(\"REFRESH_ALG\", \"ES384\")\n",
+		"app/auth.py":   "import jwt\nfrom app.config import settings, REFRESH_ALG\n\ndef issue(p, k):\n    return jwt.encode(p, k, algorithm=settings.JWT_ALGORITHM)\n\ndef refresh(p, k):\n    return jwt.encode(p, k, algorithm=REFRESH_ALG)\n",
+		"app/local.py":  "def f():\n    my_alg: str = \"ES512\"\n    return my_alg\n",
+	})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, rows(eps), []string{
+		"app/config.py:5 RS256 python/PyJWT constant ? | AUTH-JWT-CLASSICAL blocked",
+		"app/config.py:9 ES384 python/PyJWT default P-384 | AUTH-STOPGAP recorded", // P-384 is the policy's stopgap
+	})
+}

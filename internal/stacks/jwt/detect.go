@@ -169,11 +169,52 @@ func scanPython(data []byte) []hit {
 	if lib == "" {
 		return nil
 	}
-	hits := settings(toks, "=", []string{"algorithm"}, []string{"algorithms"}, "=")
+	hits := append(settings(toks, "=", []string{"algorithm"}, []string{"algorithms"}, "="), pyExtras(toks)...)
 	for i := range hits {
 		hits[i].language, hits[i].library = "python", lib
 	}
 	return hits
+}
+
+// pyExtras finds the two Python shapes settings does not: an annotated
+// field or variable (`JWT_ALGORITHM: str = "RS256"`, in a dataclass or a
+// pydantic settings class), and the default of an environment variable
+// (`os.getenv("JWT_ALGORITHM", "RS256")`, `os.environ.get(...)`), which is
+// what runs wherever the variable is unset.
+func pyExtras(toks []token) (out []hit) {
+	for i := 0; i+3 < len(toks); i++ {
+		t := toks[i]
+		if t.kind != tIdent {
+			continue
+		}
+		// NAME: type = "ALG"
+		if isAlgName(t.text) && (i == 0 || !is(toks[i-1], tPunct, ".")) && is(toks[i+1], tPunct, ":") {
+			j := i + 2
+			for j < len(toks) && j < i+12 && toks[j].line == t.line && (toks[j].kind == tIdent || is(toks[j], tPunct, ".") || is(toks[j], tPunct, "[") || is(toks[j], tPunct, "]") || is(toks[j], tPunct, "|") || is(toks[j], tPunct, ",")) {
+				j++
+			}
+			if j > i+2 && j+1 < len(toks) && is(toks[j], tPunct, "=") && !is(toks[j+1], tPunct, "=") && toks[j+1].kind == tString && algs[toks[j+1].text] {
+				out = append(out, hit{role: "constant", alg: toks[j+1].text, line: toks[j+1].line, note: "constant " + t.text})
+			}
+			continue
+		}
+		// os.getenv("VAR", "ALG") and os.environ.get("VAR", "ALG")
+		call := (t.text == "getenv" && i > 0 && is(toks[i-1], tPunct, ".")) ||
+			(t.text == "get" && i > 1 && is(toks[i-1], tPunct, ".") && toks[i-2].text == "environ")
+		if !call || i+5 >= len(toks) || !is(toks[i+1], tPunct, "(") || toks[i+2].kind != tString || !is(toks[i+3], tPunct, ",") ||
+			toks[i+4].kind != tString || !algs[toks[i+4].text] {
+			continue
+		}
+		note := "default of environment variable " + toks[i+2].text
+		// NAME = os.getenv(...) at the start of the statement names it.
+		for k := i - 1; k >= 1 && toks[k].line == t.line; k-- {
+			if is(toks[k], tPunct, "=") && toks[k-1].kind == tIdent && isAlgName(toks[k-1].text) && (k-1 == 0 || toks[k-2].line != t.line) {
+				note = "constant " + toks[k-1].text + ", " + note
+			}
+		}
+		out = append(out, hit{role: "default", alg: toks[i+4].text, line: toks[i+4].line, note: note})
+	}
+	return out
 }
 
 // pyLibrary names the JWT library a Python module imports, if any.
@@ -209,11 +250,14 @@ type crossLang struct {
 	name    string
 	st      style
 	library func([]token) string
+	defs    func([]token) []hit // candidate definitions in a module without a JWT library
 }
 
 var (
-	pyCross   = crossLang{"python", stylePy, pyLibrary}
-	nodeCross = crossLang{"node", styleJS, nodeLibrary}
+	pyCross = crossLang{"python", stylePy, pyLibrary, func(toks []token) []hit {
+		return append(settings(toks, "=", nil, nil, "="), pyExtras(toks)...)
+	}}
+	nodeCross = crossLang{"node", styleJS, nodeLibrary, func(toks []token) []hit { return settings(toks, ":", nil, nil, "=") }}
 )
 
 func crossFile(lang crossLang, src map[string][]byte) map[string][]hit {
@@ -237,11 +281,16 @@ func crossFile(lang crossLang, src map[string][]byte) map[string][]hit {
 		if lang.library(toks) != "" {
 			continue
 		}
-		for _, h := range settings(toks, "=", nil, nil, "=") {
-			if h.role != "constant" || !unindented[rel][h.line] {
+		for _, h := range lang.defs(toks) {
+			if !strings.HasPrefix(h.note, "constant ") {
 				continue
 			}
-			name := strings.TrimPrefix(h.note, "constant ")
+			name, _, _ := strings.Cut(strings.TrimPrefix(h.note, "constant "), ",")
+			// Module level, or an upper-case class attribute (a settings
+			// class); a lower-case indented name is a local variable.
+			if !unindented[rel][h.line] && (lang.name != "python" || name != strings.ToUpper(name)) {
+				continue
+			}
 			if len(defs[name]) == 0 {
 				names = append(names, name)
 			}

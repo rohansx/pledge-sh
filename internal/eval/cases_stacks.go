@@ -114,5 +114,8 @@ func init() {
 		Case{ID: "jwt-webthings-cross-file-constant", Stack: "jwt", Pin: pin(realrepo.WebThingsGateway), File: "src/ec-crypto.ts", Line: 92,
 			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
 			Why: "export const JWT_ALGORITHM = 'ES256' in a module that imports no JWT package, read as ec.JWT_ALGORITHM by the jsonwebtoken model. Reported, never changed."},
+		Case{ID: "jwt-dell-omnia-env-default", Stack: "jwt", Pin: pin(realrepo.DellOmnia), File: "src/build_stream/app/api/auth/jwt_handler.py", Line: 83,
+			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
+			Why: "algorithm=os.getenv(\"JWT_ALGORITHM\", \"RS256\"): the default is what signs wherever the variable is unset. Reported with the variable named, never changed."},
 	)
 }

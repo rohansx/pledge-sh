@@ -27,5 +27,6 @@ var (
 	PyGithub         = Pin{"PyGithub/PyGithub", "30aacf6c43b44513305d1d569493b926c8ab18f4"}                     // RS256 constant in Consts.py, read by Auth.py (PyJWT)
 	Vas3kClub        = Pin{"vas3k/vas3k.club", "ec3887e6e9b1b6f9fa5bd5a7dafe736f0fb5f4e7"}                      // RS256 in Django settings, read by an Authlib module
 	WebThingsGateway = Pin{"WebThingsIO/gateway", "cec41bc3fc9b3549aa1c9d7ada91d373d93290ef"}                   // ES256 constant in ec-crypto.ts, read by models/jsonwebtoken.ts
+	DellOmnia        = Pin{"dell/omnia", "1f359bfa9a02d0a05c690f153925700422683f26"}                            // RS256 as a dataclass field and an os.getenv default (PyJWT)
 	PyAPNs2          = Pin{"Pr0Ger/PyAPNs2", "aac4bd3494670b8090774cb051798cfac5e0ed6a"}                        // PyJWT, ES256 through a constant
 )
