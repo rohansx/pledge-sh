@@ -77,10 +77,24 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	if s.kind == KindNginxBackend {
 		return fixNginxBackend(r, s, ep, kx, fc)
 	}
+	if s.kind == KindPolicyBackend && s.policyState != policySet {
+		want := envoy.Curves(kx)
+		if s.policyState != policyAdd {
+			return nil, policyBlocked(s, want)
+		}
+		ch, err := fixPolicyAdd(s, ep, want, kx.TLS12 == "disable", func(fn func(s *site) ([]byte, error)) (bool, error) { return edit(r, ep.ID, fn) })
+		if err != nil {
+			return nil, err
+		}
+		ch.Summary = fmt.Sprintf("Sets the key exchange of Envoy Gateway's connections to its backends to %s under the %s profile.", strings.Join(want, ", "), kx.Profile)
+		ch.Notes = policyNotes(s)
+		ch.Affected = envoy.AffectedServers(fc.Baseline, kx)
+		return ch, nil
+	}
 	ch := &stack.Change{}
 	where := "`" + s.rel + "`"
 
-	if s.kind == KindClientTLS || s.kind == KindBackendTLS {
+	if s.kind == KindClientTLS || s.kind == KindBackendTLS || s.kind == KindPolicyBackend {
 		want := envoy.Curves(kx)
 		if strings.Contains(fc.LastLog, "Failed to initialize ECDH curves") {
 			return nil, &stack.Blocked{Reason: fmt.Sprintf("Envoy refuses to start with ecdh_curves %s: it does not recognise every group the %s profile requires.", strings.Join(want, ", "), kx.Profile)}
@@ -133,6 +147,10 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		ch.Summary = fmt.Sprintf("Sets Envoy Gateway key exchange to %s under the %s profile.", strings.Join(want, ", "), kx.Profile)
 		ch.Notes = append(ch.Notes, "Envoy Gateway was not started. The change relies on Envoy Gateway copying ecdhCurves into Envoy's tls_params unchanged and on the Envoy build it deploys recognising these group names.")
 		ch.Affected = stack.AffectedClients(fc.Baseline, kx)
+		if s.kind == KindPolicyBackend {
+			ch.Notes = policyNotes(s)
+			ch.Affected = envoy.AffectedServers(fc.Baseline, kx)
+		}
 		if s.kind == KindBackendTLS {
 			ch.Notes = append(ch.Notes, "This is the gateway's connection to its backends. The settings were tested as the upstream TLS context of a cluster in stock Envoy, with Envoy Gateway's defaults (TLS 1.2 to 1.3) where a version is not written.", stack.OutboundNote)
 			ch.Affected = envoy.AffectedServers(fc.Baseline, kx)

@@ -87,6 +87,11 @@ type site struct {
 
 	// ingress-nginx backend TLS (backend.go)
 	nb *nginxBackend
+
+	// Gateway API BackendTLSPolicy (policy.go)
+	policy      *policyRef
+	proxy       *proxyRef
+	policyState string
 }
 
 func isYAML(rel string) bool {
@@ -312,6 +317,10 @@ func scan(r *repo.Repo) []*site {
 	var backends []*site
 	var snippets []*snippetRef
 	var versions []versionRef
+	var pols []policyRef
+	var proxies []proxyRef
+	var refs []string
+	eg := false
 	for _, rel := range r.Files() {
 		if !isYAML(rel) {
 			continue
@@ -327,6 +336,8 @@ func scan(r *repo.Repo) []*site {
 		backends = append(backends, b...)
 		snippets = append(snippets, sn...)
 		versions = append(versions, v...)
+		p, px, rf, e := scanPolicies(rel, data)
+		pols, proxies, refs, eg = append(pols, p...), append(proxies, px...), append(refs, rf...), eg || e
 	}
 	attachBackends(backends, snippets, versions)
 	nginx := 0
@@ -375,6 +386,7 @@ func scan(r *repo.Repo) []*site {
 		}
 	}
 	sites = append(sites, backends...)
+	sites = append(sites, policySites(pols, proxies, refs, eg)...)
 	sort.SliceStable(sites, func(i, j int) bool {
 		if sites[i].rel != sites[j].rel {
 			return sites[i].rel < sites[j].rel

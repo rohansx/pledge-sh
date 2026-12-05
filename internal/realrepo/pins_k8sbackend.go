@@ -28,6 +28,14 @@ var (
 	// Envoy Gateway: three EnvoyProxy resources whose backendTLS pins
 	// ecdhCurves to X25519, P-256 and P-384.
 	M00nwtchrHomelab = Pin{"m00nwtchr/homelab-cluster", "de70f081126387fe5dbfdd8231d3493f109ead4f"}
+
+	// Gateway API BackendTLSPolicy under Envoy Gateway: six policies (a
+	// UniFi controller, five Proxmox hosts) and one EnvoyProxy, named by the
+	// GatewayClass's parametersRef, without backendTLS.
+	AngelnuGitops = Pin{"angelnu/k8s-gitops", "d171c59af8f48357ddc51609a9cf975c47c4ede7"}
+	// Gateway API BackendTLSPolicy for Kanidm; two clusters (main and
+	// staging), each with an EnvoyProxy named "envoy" without backendTLS.
+	SzinnHomelab = Pin{"szinn/k8s-homelab", "b5aab7712c7d37378ec80202c4a6a855684504e3"}
 	// Envoy Gateway: an EnvoyProxy with backendTLS ecdhCurves
 	// ["X25519", "P-256", "P-384"] as a flow list.
 	EwatkinsTalos = Pin{"ewatkins/talos-cluster", "3e0d09862b5eb8ad5da0130ecb1bd89cb18c425a"}

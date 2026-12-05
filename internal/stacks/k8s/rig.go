@@ -68,6 +68,8 @@ func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 		return s.backendRig(ep)
 	case KindBackendTLS:
 		return s.gatewayBackendRig(ep)
+	case KindPolicyBackend:
+		return s.policyRig(ep)
 	case KindImage:
 		return nil, &stack.ErrNoRig{Reason: "only the ingress-nginx controller image was found, and the controller cannot run without a Kubernetes cluster."}
 	case KindClientTLS:

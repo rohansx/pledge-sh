@@ -4,9 +4,9 @@ Last updated 4 December 2026. "Verified" below means a test in this repository r
 
 ## Evaluation set
 
-`pledge eval` runs 154 cases: 114 on 95 real repositories pinned by commit, and 40 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 93 cases expect a fix; 61 expect something else.
+`pledge eval` runs 158 cases: 116 on 97 real repositories pinned by commit, and 42 on seeded trees. Each case states the outcome a careful engineer would expect (fixed, ready, blocked or unverified) and is scored by the harness, never by a model's claim. 95 cases expect a fix; 63 expect something else.
 
-Last full run, all 138 in one go (4 December 2026): **138 of 138 correct, 0 unsafe**. The 16 Kubernetes backend cases added afterwards were run on their own: 16 of 16 correct on 5 December after GRPCS backends gained a rig (earlier, with the 4 older Kubernetes cases, 19 of 19), 1 first-run disagreement in the expected diff text only, with no model configured (recipes and deterministic tracing only). The 30 cases added on 4 December (19 SSH user-key and client-config, 11 outbound Java, Rust and Envoy) had their expectations written before the engine ran; 4 disagreed on the first run, 3 were engine bugs fixed with tests, and one expectation was corrected with the reason recorded in the case.
+Last full run, all 138 in one go (4 December 2026): **138 of 138 correct, 0 unsafe**. The 20 Kubernetes backend cases added afterwards were run on their own: 20 of 20 correct on 5 December after GRPCS backends gained a rig and BackendTLSPolicy was detected (the 4 policy cases, expectations written first, agreed on the first run; earlier, with the 4 older Kubernetes cases, 19 of 19), 1 first-run disagreement in the expected diff text only, with no model configured (recipes and deterministic tracing only). The 30 cases added on 4 December (19 SSH user-key and client-config, 11 outbound Java, Rust and Envoy) had their expectations written before the engine ran; 4 disagreed on the first run, 3 were engine bugs fixed with tests, and one expectation was corrected with the reason recorded in the case.
 
 How the expectations were written matters more than the score:
 
@@ -51,7 +51,7 @@ Measured facts worth knowing:
 
 Not done or not verified in version 1:
 
-- **Outbound (client) TLS** in Go, Node.js, Python, Java, Rust and Envoy upstream clusters, and Kubernetes backend TLS (ingress-nginx `backend-protocol: HTTPS`, Envoy Gateway `backendTLS`), is now proved by extraction; see the section "Outbound (client) TLS". Still "unverified": an Envoy Gateway `BackendTLSPolicy` on its own (not detected), a Java client behind the BouncyCastle JSSE provider, and a setting whose side cannot be told.
+- **Outbound (client) TLS** in Go, Node.js, Python, Java, Rust and Envoy upstream clusters, and Kubernetes backend TLS (ingress-nginx `backend-protocol: HTTPS` and `GRPCS`, Envoy Gateway `backendTLS`, Gateway API `BackendTLSPolicy` under Envoy Gateway), is now proved by extraction; see the section "Outbound (client) TLS". Still "unverified": a `BackendTLSPolicy` in a repository that does not show which Gateway controller implements it, a Java client behind the BouncyCastle JSSE provider, and a setting whose side cannot be told.
 - The AWS post-quantum policy names were checked on 3 December 2026 against the `SslPolicy` enum of the AWS CDK (AWS's own repository), not against the AWS user guide, which could not be fetched from this environment. Both names Pledge writes exist. Two things that check showed and that were left as they are: the FIPS policy Pledge writes (`ELBSecurityPolicy-TLS13-1-2-FIPS-PQ-2025-09`) is not the one AWS recommends for FIPS (`ELBSecurityPolicy-TLS13-1-2-Res-FIPS-PQ-2025-09`), and a TLS 1.3-only post-quantum policy exists (`ELBSecurityPolicy-TLS13-1-3-PQ-2025-09`) that Pledge's list does not use.
 - Google Cloud and Azure load balancers: found and explained, see the next section. Nothing is proved against either cloud.
 - GitLab and Bitbucket Cloud: built, but they have never met the real services; see "GitLab and Bitbucket Cloud" below.
@@ -226,7 +226,7 @@ Verified on real repositories (aligned profile):
 
 Seeded trees, because no real repository with the pattern was found (the first 40 of 52 results of a GitHub code search for `proxy_ssl_conf_command` in YAML files held no Ingress using it): a configuration-snippet with `proxy_ssl_conf_command Curves X25519:prime256v1` (fixed in place), a controller ConfigMap `http-snippet` with controller v1.13.0 (fixed in the ConfigMap), the same snippet with controller v1.12.1 (blocked: OpenSSL 3.3), a bare GRPCS backend (blocked: no snippet), a GRPCS backend with `grpc_ssl_conf_command` in its snippet (fixed in place), and an Envoy Gateway `Backend` held to TLS 1.2 (fixed).
 
-The 16 cases, `k8s-backend-*`, scored 16 of 16 correct on 5 December (15 of 15 before the GRPCS snippet case was added), 0 unsafe, and with the 4 older `k8s-ingress-*` cases `-filter k8s` scored 19 of 19. They are not in the totals at the top of this file.
+The 20 cases, `k8s-backend-*`, scored 20 of 20 correct on 5 December (15 of 15 before the GRPCS snippet and BackendTLSPolicy cases were added), 0 unsafe, and with the 4 older `k8s-ingress-*` cases `-filter k8s` scored 19 of 19. They are not in the totals at the top of this file.
 
 First-run disagreements (expectations written before the first run): 1 of 15. `k8s-backend-eg-m00nwtchr` expected the diff to contain `+      - P-384`, which a line diff cannot show because P-384 was already the last item of the list; the status, finding and resulting list matched, and only the diff text of the expectation was corrected (the reason is in its `Why`). The existing engine test for the seeded EnvoyProxy `backendTLS` now expects a proof (fixed) instead of "unverified".
 
@@ -242,7 +242,24 @@ Not verified, and limits a reviewer should know:
 - Whether snippet annotations are allowed on the cluster (`allow-snippet-annotations`, `annotations-risk-level`) cannot be seen from a repository; the fixed erlmcp Ingress already carried a snippet, which is the only evidence.
 - Precedence between several snippets (an Ingress snippet and a ConfigMap `location-snippet` both setting the groups) is not worked out; with different controller-wide lists the endpoint is left without a group source and says so.
 - Ingresses written inside Helm templates or values (`ingress.annotations`) are not read; only YAML that parses as an `Ingress` object is.
-- A Gateway API `BackendTLSPolicy` on its own is not detected (it carries no group setting; Envoy Gateway then applies the `EnvoyProxy` settings or Envoy's defaults).
+- A `BackendTLSPolicy` whose repository does not show Envoy Gateway (no `gateway.envoyproxy.io` resource, no GatewayClass with its controllerName) is reported but not tested: other Gateway API controllers implement the same policy with other TLS stacks.
+- Whether the Gateway really references the EnvoyProxy that is edited is not checked beyond a GatewayClass `parametersRef` in the repository.
+
+### Gateway API BackendTLSPolicy
+
+A `BackendTLSPolicy` turns on TLS from the gateway to a Service but has no field for key exchange groups or TLS versions. Under Envoy Gateway the connection takes the `spec.backendTLS` settings of the EnvoyProxy that the GatewayClass or Gateway references with `parametersRef`, or Envoy Gateway's defaults (TLS 1.2 to 1.3, Envoy's own groups) when none sets them. Pledge reports one outbound endpoint per policy, reads its settings from the EnvoyProxy (choosing, among several, those named by an Envoy Gateway GatewayClass and then the one sharing the most leading directories with the policy, so one tree per cluster works), and proves it as an upstream cluster on stock Envoy 1.37.
+
+**Measured:** with no `backendTLS`, Envoy Gateway's defaults offer `X25519, P-256`, no hybrid, to the backend.
+
+| Situation | Outcome |
+|---|---|
+| One EnvoyProxy without `backendTLS` | `backendTLS.ecdhCurves` (and `minVersion: "1.3"` when the policy disables TLS 1.2) is added to it, with a note that it applies to every Gateway using it |
+| One EnvoyProxy with `backendTLS` | Its `ecdhCurves` and `maxVersion` are changed in place |
+| Envoy Gateway, no EnvoyProxy | Blocked: the route needs a new controller-wide EnvoyProxy and a `parametersRef` |
+| Several EnvoyProxies that the rules above do not separate | Unverified and blocked: which one applies was not worked out |
+| Nothing names Envoy Gateway | Unverified: no rig |
+
+Real repositories: `angelnu/k8s-gitops` (six policies, one EnvoyProxy named by the GatewayClass; fixed) and `szinn/k8s-homelab` (two clusters with an EnvoyProxy named `envoy` each; the main cluster's is edited, staging's left alone; fixed).
 - No backend Service the clusters really talk to was contacted.
 
 ## Version 2: SSH

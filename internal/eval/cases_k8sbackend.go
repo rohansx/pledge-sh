@@ -90,6 +90,29 @@ spec:
 			Want: fix.Blocked, WantCode: finding.ProfileMismatch,
 			Why: "The internal Ingress: backend-protocol HTTPS, proxy-ssl-verify without a secret (ignored), no snippet. The default list does not match the profile and nothing in the repository can set it: blocked."},
 
+		// Gateway API BackendTLSPolicy under Envoy Gateway, real repositories.
+		Case{ID: "k8s-backend-policy-angelnu-unifi", Stack: "k8s-ingress", Pin: pin(realrepo.AngelnuGitops),
+			File: "apps/unifi/app/BackendTLSPolicy.yaml", Line: 40, Direction: finding.Outbound,
+			Want: fix.Fixed, WantDiff: []string{"+  backendTLS:", "+    ecdhCurves: [X25519MLKEM768, P-384]"},
+			Why: "A BackendTLSPolicy has no group field; the GatewayClass names EnvoyProxy gateway-config, which has no backendTLS, so Envoy Gateway's defaults apply (Envoy's own list, no hybrid). backendTLS.ecdhCurves is added to that EnvoyProxy, with a note that it applies to every Gateway using it."},
+		Case{ID: "k8s-backend-policy-szinn-kanidm", Stack: "k8s-ingress", Pin: pin(realrepo.SzinnHomelab),
+			File: "kubernetes/main/apps/security/kanidm/app/backendtlspolicy.yaml", Line: 4, Direction: finding.Outbound,
+			Want: fix.Fixed, WantDiff: []string{"+  backendTLS:"},
+			Why: "Two clusters each have an EnvoyProxy named envoy, both named by their GatewayClass; the policy is under kubernetes/main, so the main cluster's EnvoyProxy is the one edited and the staging one is left alone."},
+		Case{ID: "k8s-backend-policy-seeded-no-proxy", Stack: "k8s-ingress", File: "apps/policy.yaml", Direction: finding.Outbound,
+			Files: map[string]string{
+				"gw/class.yaml":    "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata:\n  name: eg\nspec:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\n",
+				"apps/policy.yaml": "apiVersion: gateway.networking.k8s.io/v1\nkind: BackendTLSPolicy\nmetadata:\n  name: api\nspec:\n  targetRefs:\n  - {group: \"\", kind: Service, name: api}\n  validation:\n    hostname: api.internal\n    wellKnownCACertificates: System\n",
+			},
+			Want: fix.Blocked,
+			Why:  "Seeded. Envoy Gateway with no EnvoyProxy: the defaults are tested, and the only route is a new controller-wide EnvoyProxy plus a parametersRef, which Pledge does not create on its own."},
+		Case{ID: "k8s-backend-policy-seeded-unknown", Stack: "k8s-ingress", File: "apps/policy.yaml", Direction: finding.Outbound,
+			Files: map[string]string{
+				"apps/policy.yaml": "apiVersion: gateway.networking.k8s.io/v1\nkind: BackendTLSPolicy\nmetadata:\n  name: api\nspec:\n  targetRefs:\n  - {group: \"\", kind: Service, name: api}\n  validation:\n    hostname: api.internal\n    wellKnownCACertificates: System\n",
+			},
+			Want: fix.Unverified,
+			Why:  "Seeded. Nothing names the Gateway controller that implements the policy, so which TLS stack dials the backend is not known: no rig, no change."},
+
 		// Envoy Gateway, real repositories.
 		Case{ID: "k8s-backend-eg-m00nwtchr", Stack: "k8s-ingress", Pin: pin(realrepo.M00nwtchrHomelab),
 			File: "kubernetes/apps/network/envoy/gateway/envoyproxy.yaml", Line: 10, Direction: finding.Outbound,
