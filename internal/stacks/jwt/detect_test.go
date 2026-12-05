@@ -435,3 +435,46 @@ func TestNodeEnvDefaultShapes(t *testing.T) {
 		t.Fatalf("got:\n%s", strings.Join(got, "\n"))
 	}
 }
+
+// Go: tidepool-org/shoreline sets current.Algorithm = "RS256" (and the
+// previous key's) in shoreline.go, and user/token.go passes
+// config.Algorithm to jwt.GetSigningMethod.
+func TestDetectGoCrossFileField(t *testing.T) {
+	_, eps := detectPin(t, realrepo.Shoreline)
+	var got []string
+	for _, r := range rows(eps) {
+		if strings.HasPrefix(r, "shoreline.go:") {
+			got = append(got, r)
+		}
+	}
+	same(t, got, []string{
+		"shoreline.go:72 RS256 go/golang-jwt constant ? | AUTH-JWT-CLASSICAL blocked",
+		"shoreline.go:83 RS256 go/golang-jwt constant ? | AUTH-JWT-CLASSICAL blocked",
+	})
+	for _, e := range eps {
+		if e.File == "shoreline.go" && !strings.Contains(e.Attrs["detail"], "user/token.go:98") {
+			t.Errorf("detail: %q", e.Attrs["detail"])
+		}
+	}
+}
+
+// The Go shapes: a composite literal field, a package constant, a field
+// assignment, and a viper default read by key. A name that no
+// GetSigningMethod call reads is not a site.
+func TestDetectGoSigningMethodSources(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"config/config.go": "package config\n\nconst TokenAlg = \"ES384\"\n\ntype JWT struct{ Alg string }\n\nvar Default = JWT{\n\tAlg: \"ES256\",\n}\n\nfunc init() {\n\tviper.SetDefault(\"jwt.algorithm\", \"RS512\")\n\tother.Algo = \"PS256\"\n}\n",
+		"auth/token.go": "package auth\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nfunc a(c config.JWT) *jwt.Token { return jwt.New(jwt.GetSigningMethod(c.Alg)) }\n" +
+			"func b() *jwt.Token { return jwt.New(jwt.GetSigningMethod(config.TokenAlg)) }\n" +
+			"func c() *jwt.Token { return jwt.New(jwt.GetSigningMethod(viper.GetString(\"jwt.algorithm\"))) }\n",
+	})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, rows(eps), []string{
+		"config/config.go:3 ES384 go/golang-jwt constant P-384 | AUTH-STOPGAP recorded",
+		"config/config.go:8 ES256 go/golang-jwt constant P-256 | AUTH-JWT-CLASSICAL blocked",
+		"config/config.go:12 RS512 go/golang-jwt default ? | AUTH-JWT-CLASSICAL blocked",
+	})
+}

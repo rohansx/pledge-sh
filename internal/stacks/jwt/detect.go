@@ -394,15 +394,104 @@ func inImport(toks []token, i int) bool {
 	return false
 }
 
-func scanGo(data []byte) []hit {
-	toks := lex(data, styleGo)
-	lib := ""
+// goLibrary is the Go JWT library a file imports, or "".
+func goLibrary(toks []token) string {
 	for _, l := range []struct{ path, name string }{{"golang-jwt/jwt", "golang-jwt"}, {"dgrijalva/jwt-go", "dgrijalva/jwt-go"},
 		{"go-jose", "go-jose"}, {"square/go-jose", "go-jose"}, {"lestrrat-go/jwx", "lestrrat-go/jwx"}} {
-		if lib == "" && hasString(toks, l.path) {
-			lib = l.name
+		if hasString(toks, l.path) {
+			return l.name
 		}
 	}
+	return ""
+}
+
+// goCross traces jwt.GetSigningMethod(x) back to where x is decided, in any
+// Go file of the repository: GetSigningMethod(cfg.Alg) to a field or
+// constant named Alg given an algorithm string (Alg: "ES256" in a composite
+// literal, x.Alg = "RS256", const Alg = "ES384"), and
+// GetSigningMethod(viper.GetString("jwt.alg")) to viper.SetDefault("jwt.alg",
+// "RS256"). Only names a GetSigningMethod call reads are followed, so the
+// match is by the name a Go selector ends in, not by package: every
+// definition of a name that is read is reported.
+func goCross(src map[string][]byte) map[string][]hit {
+	type reader struct{ at, lib string }
+	names, keys := map[string]reader{}, map[string]reader{}
+	files := map[string][]token{}
+	rels := make([]string, 0, len(src))
+	for rel, data := range src {
+		files[rel] = lex(data, styleGo)
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
+		toks := files[rel]
+		lib := goLibrary(toks)
+		if lib == "" {
+			continue
+		}
+		for i := 0; i+1 < len(toks); i++ {
+			if toks[i].kind != tIdent || toks[i].text != "GetSigningMethod" || !is(toks[i+1], tPunct, "(") {
+				continue
+			}
+			depth, last, key := 0, "", ""
+			for j := i + 1; j < len(toks); j++ {
+				t := toks[j]
+				if is(t, tPunct, "(") {
+					depth++
+				} else if is(t, tPunct, ")") {
+					if depth--; depth == 0 {
+						break
+					}
+				} else if t.kind == tIdent && (j+1 >= len(toks) || !is(toks[j+1], tPunct, "(")) {
+					last = t.text // cfg.Alg, not the method in cfg.Alg.GetString()
+				} else if t.kind == tString && key == "" {
+					key = t.text
+				}
+			}
+			r := reader{fmt.Sprintf("%s:%d", rel, toks[i].line), lib}
+			switch {
+			case key != "":
+				if _, ok := keys[key]; !ok {
+					keys[key] = r
+				}
+			case last != "":
+				if _, ok := names[last]; !ok {
+					names[last] = r
+				}
+			}
+		}
+	}
+	if len(names) == 0 && len(keys) == 0 {
+		return nil
+	}
+	out := map[string][]hit{}
+	for _, rel := range rels {
+		toks := files[rel]
+		for i := 0; i+2 < len(toks); i++ {
+			t, next, val := toks[i], toks[i+1], toks[i+2]
+			switch {
+			case t.kind == tIdent && (t.text == "SetDefault" || t.text == "Setenv") && is(next, tPunct, "(") && val.kind == tString &&
+				i+4 < len(toks) && is(toks[i+3], tPunct, ",") && toks[i+4].kind == tString && algs[toks[i+4].text]:
+				if r, ok := keys[val.text]; ok {
+					out[rel] = append(out[rel], hit{language: "go", library: r.lib, role: "default", alg: toks[i+4].text, line: toks[i+4].line,
+						note: "default of " + val.text, reader: r.at})
+				}
+			case t.kind == tIdent && (is(next, tPunct, "=") || is(next, tPunct, ":")) && val.kind == tString && algs[val.text] &&
+				(i+3 >= len(toks) || !is(toks[i+3], tPunct, "=")):
+				// Name := "ALG" lexes as Name, ":", "=" and does not match: a local.
+				if r, ok := names[t.text]; ok {
+					out[rel] = append(out[rel], hit{language: "go", library: r.lib, role: "constant", alg: val.text, line: val.line,
+						note: "constant " + t.text, reader: r.at})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func scanGo(data []byte) []hit {
+	toks := lex(data, styleGo)
+	lib := goLibrary(toks)
 	if lib == "" {
 		return nil
 	}
@@ -598,7 +687,7 @@ func scanFile(rel string, data []byte) []hit {
 func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 	var rels []string
 	perFile := map[string][]hit{}
-	py, node := map[string][]byte{}, map[string][]byte{}
+	py, node, gosrc := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
 	for _, rel := range r.Files() {
 		if testPathRE.MatchString(rel) {
 			continue
@@ -615,6 +704,10 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 		rels = append(rels, rel)
 		perFile[rel] = scanFile(rel, data)
 		switch strings.ToLower(path.Ext(rel)) {
+		case ".go":
+			if !strings.HasPrefix(rel, "vendor/") && !strings.Contains(rel, "/vendor/") {
+				gosrc[rel] = data
+			}
 		case ".py":
 			py[rel] = data
 		case ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx":
@@ -630,6 +723,9 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 		for rel, hs := range crossFile(c.lang, c.src) {
 			perFile[rel] = append(perFile[rel], hs...)
 		}
+	}
+	for rel, hs := range goCross(gosrc) {
+		perFile[rel] = append(perFile[rel], hs...)
 	}
 	for _, rel := range rels {
 		hits := perFile[rel]
