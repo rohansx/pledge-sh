@@ -355,6 +355,7 @@ func scan(r *repo.Repo) []*site {
 		p, px, rf, e := scanPolicies(rel, data)
 		pols, proxies, refs, eg = append(pols, p...), append(proxies, px...), append(refs, rf...), eg || e
 	}
+	backends = chartBackends(r, backends)
 	attachBackends(backends, snippets, versions)
 	nginx := 0
 	for _, s := range sites {

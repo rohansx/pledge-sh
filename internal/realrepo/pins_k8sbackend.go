@@ -32,7 +32,10 @@ var (
 	// Gateway API BackendTLSPolicy under Envoy Gateway: six policies (a
 	// UniFi controller, five Proxmox hosts) and one EnvoyProxy, named by the
 	// GatewayClass's parametersRef, without backendTLS.
-	AngelnuGitops = Pin{"angelnu/k8s-gitops", "d171c59af8f48357ddc51609a9cf975c47c4ede7"}
+	// A Helm chart whose values.yaml sets backend-protocol HTTPS under
+	// ingress.annotations, rendered by templates/ingress.yaml; no snippet.
+	EndoriumFortCE = Pin{"Endorium-Group/EndoriumFort-CE", "10e159ed84f16e929350120ab227ae633a8a874e"}
+	AngelnuGitops  = Pin{"angelnu/k8s-gitops", "d171c59af8f48357ddc51609a9cf975c47c4ede7"}
 	// Gateway API BackendTLSPolicy for Kanidm; two clusters (main and
 	// staging), each with an EnvoyProxy named "envoy" without backendTLS.
 	SzinnHomelab = Pin{"szinn/k8s-homelab", "b5aab7712c7d37378ec80202c4a6a855684504e3"}

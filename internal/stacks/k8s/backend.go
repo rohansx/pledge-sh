@@ -39,6 +39,7 @@ package k8s
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -283,7 +284,14 @@ func renderProtocols(raw string, written bool) string {
 // ingressBackendSite reads one Ingress. It returns nil unless the Ingress
 // sends its traffic to the backend over TLS.
 func ingressBackendSite(doc *ydoc, rel string, obj *yaml.Node) *site {
-	ann := mapPath(obj, "metadata", "annotations")
+	name, ns := scalarText(mapPath(obj, "metadata", "name")), scalarText(mapPath(obj, "metadata", "namespace"))
+	return backendSite(doc, rel, mapPath(obj, "metadata", "annotations"), name, "ingress-backend/"+ns+"/"+name)
+}
+
+// backendSite reads an Ingress's annotations, from the object or from the
+// Helm values a chart copies onto it. It returns nil unless they send the
+// traffic to the backend over TLS.
+func backendSite(doc *ydoc, rel string, ann *yaml.Node, name, idKey string) *site {
 	if ann == nil || ann.Kind != yaml.MappingNode {
 		return nil
 	}
@@ -292,10 +300,9 @@ func ingressBackendSite(doc *ydoc, rel string, obj *yaml.Node) *site {
 	if !ok || (bp != "HTTPS" && bp != "GRPCS") {
 		return nil
 	}
-	name, ns := scalarText(mapPath(obj, "metadata", "name")), scalarText(mapPath(obj, "metadata", "namespace"))
 	nb := &nginxBackend{ann: ann, protocol: bp, module: moduleFor(bp)}
 	s := &site{rel: rel, doc: doc, kind: KindNginxBackend, cfg: ann, nb: nb}
-	ep := finding.Endpoint{ID: finding.MakeID("k8s-ingress", rel, "ingress-backend/"+ns+"/"+name), Layer: "tls", Stack: "k8s-ingress",
+	ep := finding.Endpoint{ID: finding.MakeID("k8s-ingress", rel, idKey), Layer: "tls", Stack: "k8s-ingress",
 		Direction: finding.Outbound, File: rel, Line: bk.Line, Name: name, GroupsRaw: "library default", TLS13: true, MinTLS: "TLSv1.2",
 		TLSLibrary: "OpenSSL",
 		Attrs:      map[string]string{"kind": KindNginxBackend, "backend_protocol": bp, "upstream_status": Retired},
@@ -366,6 +373,38 @@ func globalSnippets(doc *ydoc, rel string, cfg *yaml.Node) []*snippetRef {
 
 var chartNameRE = regexp.MustCompile(`(^|/)ingress-nginx$`)
 
+// valuesFileRE matches the names Helm values files go by.
+var valuesFileRE = regexp.MustCompile(`(?i)^(.*[-_.])?values([-_.].*)?\.ya?ml$`)
+
+// valuesBackends finds, in a Helm values file, every annotations mapping
+// that sets an HTTPS or GRPCS backend. The key path (web.ingress) names it;
+// scan keeps it only when the chart's templates render that path, or when
+// the chart is not in the repository.
+func valuesBackends(doc *ydoc, rel string, root *yaml.Node) []*site {
+	var out []*site
+	var rec func(m *yaml.Node, keys []string)
+	rec = func(m *yaml.Node, keys []string) {
+		m = deref(m)
+		if m == nil || m.Kind != yaml.MappingNode {
+			return
+		}
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			k, v := m.Content[i], deref(m.Content[i+1])
+			if k.Value == "annotations" && len(keys) > 0 {
+				p := strings.Join(keys, ".")
+				if s := backendSite(doc, rel, v, p, "ingress-backend/values/"+p); s != nil {
+					s.ep.Attrs["values_path"] = p
+					out = append(out, s)
+				}
+				continue
+			}
+			rec(v, append(append([]string(nil), keys...), k.Value))
+		}
+	}
+	rec(root, nil)
+	return out
+}
+
 // scanBackends finds Ingress backends, the controller-wide snippets that
 // set upstream groups, and the controller releases named in one file.
 func scanBackends(rel string, data []byte) (sites []*site, snippets []*snippetRef, versions []versionRef) {
@@ -404,6 +443,8 @@ func scanBackends(rel string, data []byte) (sites []*site, snippets []*snippetRe
 		}
 		if hasKey(root, "kind") && hasKey(root, "apiVersion") {
 			object(root)
+		} else if valuesFileRE.MatchString(path.Base(rel)) {
+			sites = append(sites, valuesBackends(doc, rel, root)...)
 		}
 		walk(root, func(n *yaml.Node, _ []*yaml.Node) {
 			if n.Kind != yaml.MappingNode {
@@ -764,6 +805,9 @@ func noRouteReason(s *site, kx policy.KX) string {
 		}
 		b.WriteString(", which keeps TLS 1.3, and with it the hybrid, off for this backend. Adding TLSv1.3 to proxy-ssl-protocols is a supported change, but it would not bring the offered list to the profile's.")
 	}
+	if p := s.ep.Attrs["values_path"]; p != "" {
+		fmt.Fprintf(&b, " This Ingress's annotations are Helm values (`%s.annotations` in `%s`); a snippet, if the cluster allows one, belongs there.", p, s.rel)
+	}
 	return strings.TrimSpace(b.String())
 }
 
@@ -907,6 +951,11 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		ch.Files = append(ch.Files, f)
 	}
 	sort.Strings(ch.Files)
+	if t := s.ep.Attrs["helm_template"]; t != "" {
+		ch.Notes = append(ch.Notes, fmt.Sprintf("The change is in the chart's values: `%s` copies `%s.annotations` onto the Ingress. The chart was not rendered with helm.", t, s.ep.Attrs["values_path"]))
+	} else if n := s.ep.Attrs["helm_note"]; n != "" {
+		ch.Notes = append(ch.Notes, n)
+	}
 	ch.Summary = fmt.Sprintf("Sets the key exchange of ingress-nginx's connection to the backend of %s to %s under the %s profile.", s.ep.Name, want, kx.Profile)
 	if mod == "grpc" {
 		ch.Notes = append(ch.Notes, "This is a GRPCS backend: ingress-nginx dials it with grpc_pass, so the groups are set with grpc_ssl_conf_command; the proxy-ssl-* annotations do not reach this connection.")
@@ -916,4 +965,55 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		stack.OutboundNote, Retired)
 	ch.Affected = append(stack.AffectedClients(fc.Baseline, kx), stack.AffectedServersOpenSSL(fc.Baseline, kx)...)
 	return ch, nil
+}
+
+// chartBackends keeps the values backends a chart renders. A values file in
+// a chart directory (one with Chart.yaml) counts only when a template of that
+// chart reads <path>.annotations; the endpoint then names the chart and the
+// template line. A values file outside a chart is kept with a note, since the
+// chart that reads it is not in the repository.
+func chartBackends(r *repo.Repo, sites []*site) []*site {
+	files := r.Files()
+	var out []*site
+	for _, s := range sites {
+		p := s.ep.Attrs["values_path"]
+		if p == "" {
+			out = append(out, s)
+			continue
+		}
+		dir := path.Dir(s.rel)
+		chart, err := r.Read(path.Join(dir, "Chart.yaml"))
+		if err != nil {
+			s.ep.Attrs["helm_note"] = fmt.Sprintf("These are Helm values for a chart that is not in the repository; Pledge assumes the chart copies `%s.annotations` onto an Ingress, which was not checked.", p)
+			out = append(out, s)
+			continue
+		}
+		ref := regexp.MustCompile(`\.Values\.` + regexp.QuoteMeta(p) + `\.annotations\b`)
+		found := false
+		for _, f := range files {
+			if found || !strings.HasPrefix(f, path.Join(dir, "templates")+"/") {
+				continue
+			}
+			data, err := r.Read(f)
+			if err != nil {
+				continue
+			}
+			for i, line := range strings.Split(string(data), "\n") {
+				if ref.MatchString(line) {
+					s.ep.Sources = append(s.ep.Sources, finding.Source{Role: "template", File: f, Line: i + 1, Text: strings.TrimSpace(line)})
+					s.ep.Attrs["helm_template"] = f
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		if m := regexp.MustCompile(`(?m)^name:\s*["']?([A-Za-z0-9._-]+)`).FindSubmatch(chart); m != nil {
+			s.ep.Name = string(m[1]) + " " + p
+		}
+		out = append(out, s)
+	}
+	return out
 }
