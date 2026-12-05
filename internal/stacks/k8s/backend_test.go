@@ -289,8 +289,8 @@ func TestIngressBackendRig(t *testing.T) {
 		t.Errorf("pinned:\n%s", c)
 	}
 	var noRig *stack.ErrNoRig
-	if _, err := (Stack{}).Rig(repo.Open(dir), eps["grpc"]); !errors.As(err, &noRig) || !strings.Contains(noRig.Reason, "grpc_pass") {
-		t.Errorf("grpc: %v", err)
+	if c, _ = conf("grpc"); !strings.Contains(c, "grpc_pass grpcs://$http_x_pledge_upstream;") || strings.Contains(c, "proxy_pass") {
+		t.Errorf("grpc:\n%s", c)
 	}
 	// Repository text that is not a plain list never reaches the configuration.
 	bad := strings.Replace(backendIngresses, "proxy_ssl_conf_command Curves X25519:prime256v1;", "proxy_ssl_conf_command Curves X25519}x{;", 1)

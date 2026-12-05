@@ -29,7 +29,9 @@ package k8s
 //     not gated.
 //   - internal/ingress/controller/template/template.go (buildProxyPass): a
 //     GRPCS backend is dialled with grpc_pass grpcs://, which the proxy_ssl_*
-//     directives do not configure.
+//     directives do not configure; nginx.tmpl renders no grpc_ssl_*
+//     directive, so nginx's grpc_ssl_* defaults apply and a snippet's
+//     grpc_ssl_conf_command is the only route to the groups.
 //
 // nginx's own default for proxy_ssl_protocols (src/http/modules/
 // ngx_http_proxy_module.c): "TLSv1 TLSv1.1 TLSv1.2" in 1.21.6, "TLSv1
@@ -149,8 +151,18 @@ func chartController(v string) string {
 	return "1." + m[1] + "." + m[2]
 }
 
-// confCmdRE finds the directive that sets an upstream group list.
-var confCmdRE = regexp.MustCompile(`proxy_ssl_conf_command\s+(Groups|Curves)\s+([^;\s]+)\s*;`)
+// confCmdRE finds the directive that sets an upstream group list: the
+// proxy module's for proxy_pass, the grpc module's for grpc_pass.
+var confCmdRE = regexp.MustCompile(`(proxy|grpc)_ssl_conf_command\s+(Groups|Curves)\s+([^;\s]+)\s*;`)
+
+// moduleFor is the nginx module that dials a backend of this protocol:
+// ingress-nginx renders grpc_pass for GRPCS and proxy_pass for HTTPS.
+func moduleFor(protocol string) string {
+	if protocol == "GRPCS" {
+		return "grpc"
+	}
+	return "proxy"
+}
 
 // snippetRef is a snippet (an annotation or a ConfigMap key) holding raw
 // nginx configuration.
@@ -160,6 +172,7 @@ type snippetRef struct {
 	parent *yaml.Node // the mapping that holds the key
 	key    string     // the key as written
 	level  string     // "location", "server" or "http"
+	module string     // "proxy" or "grpc": whose directives were looked for
 	keyN   *yaml.Node
 	val    *yaml.Node
 	// When the snippet sets the groups:
@@ -167,20 +180,29 @@ type snippetRef struct {
 	line       int
 }
 
-func newSnippet(doc *ydoc, rel string, parent, k, v *yaml.Node, key, level string) *snippetRef {
+func newSnippet(doc *ydoc, rel string, parent, k, v *yaml.Node, key, level, module string) *snippetRef {
 	v = deref(v)
 	if v == nil || v.Kind != yaml.ScalarNode {
 		return nil
 	}
-	sr := &snippetRef{rel: rel, doc: doc, parent: parent, key: key, level: level, keyN: k, val: v, line: k.Line}
-	if m := confCmdRE.FindStringSubmatchIndex(v.Value); m != nil {
-		sr.cmd, sr.value = v.Value[m[2]:m[3]], v.Value[m[4]:m[5]]
+	sr := &snippetRef{rel: rel, doc: doc, parent: parent, key: key, level: level, module: module, keyN: k, val: v, line: k.Line}
+	for _, m := range confCmdRE.FindAllStringSubmatchIndex(v.Value, -1) {
+		if v.Value[m[2]:m[3]] != module {
+			continue
+		}
+		sr.cmd, sr.value = v.Value[m[4]:m[5]], v.Value[m[6]:m[7]]
 		sr.line = v.Line + strings.Count(v.Value[:m[0]], "\n")
 		if v.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 			sr.line++
 		}
+		break
 	}
 	return sr
+}
+
+// directive is the snippet's group line as written.
+func (sr *snippetRef) directive() string {
+	return sr.module + "_ssl_conf_command " + sr.cmd + " " + sr.value
 }
 
 func (sr *snippetRef) where() string {
@@ -201,6 +223,7 @@ type versionRef struct {
 type nginxBackend struct {
 	ann        *yaml.Node // the annotations mapping
 	protocol   string     // HTTPS or GRPCS
+	module     string     // "proxy" (proxy_pass) or "grpc" (grpc_pass)
 	secret     string
 	protoKey   *yaml.Node // proxy-ssl-protocols key, when written
 	protoVal   *yaml.Node
@@ -260,7 +283,7 @@ func ingressBackendSite(doc *ydoc, rel string, obj *yaml.Node) *site {
 		return nil
 	}
 	name, ns := scalarText(mapPath(obj, "metadata", "name")), scalarText(mapPath(obj, "metadata", "namespace"))
-	nb := &nginxBackend{ann: ann, protocol: bp}
+	nb := &nginxBackend{ann: ann, protocol: bp, module: moduleFor(bp)}
 	s := &site{rel: rel, doc: doc, kind: KindNginxBackend, cfg: ann, nb: nb}
 	ep := finding.Endpoint{ID: finding.MakeID("k8s-ingress", rel, "ingress-backend/"+ns+"/"+name), Layer: "tls", Stack: "k8s-ingress",
 		Direction: finding.Outbound, File: rel, Line: bk.Line, Name: name, GroupsRaw: "library default", TLS13: true, MinTLS: "TLSv1.2",
@@ -268,7 +291,9 @@ func ingressBackendSite(doc *ydoc, rel string, obj *yaml.Node) *site {
 		Attrs:      map[string]string{"kind": KindNginxBackend, "backend_protocol": bp, "upstream_status": Retired},
 		Sources:    []finding.Source{{Role: "upstream", File: rel, Line: bk.Line, Text: annPrefix + "backend-protocol: " + rawValue(doc, bk)}}}
 
-	if _, _, secret, ok := annotation(ann, "proxy-ssl-secret"); ok && strings.TrimSpace(secret) != "" {
+	// For GRPCS the proxy-ssl-* annotations still render, as proxy_ssl_*
+	// directives, but grpc_pass reads grpc_ssl_* only: they are ignored.
+	if _, _, secret, ok := annotation(ann, "proxy-ssl-secret"); ok && strings.TrimSpace(secret) != "" && nb.module == "proxy" {
 		nb.secret = strings.TrimSpace(secret)
 		k, v, raw, written := annotation(ann, "proxy-ssl-protocols")
 		nb.protoKey, nb.protoVal = k, v
@@ -300,7 +325,7 @@ func ingressBackendSite(doc *ydoc, rel string, obj *yaml.Node) *site {
 		if k == nil {
 			continue
 		}
-		if sr := newSnippet(doc, rel, ann, k, v, annPrefix+sn.key, sn.level); sr != nil {
+		if sr := newSnippet(doc, rel, ann, k, v, annPrefix+sn.key, sn.level, nb.module); sr != nil {
 			nb.snippets = append(nb.snippets, sr)
 			if nb.snippet == nil && sr.cmd != "" {
 				nb.snippet = sr
@@ -320,8 +345,10 @@ func globalSnippets(doc *ydoc, rel string, cfg *yaml.Node) []*snippetRef {
 		if k == nil {
 			continue
 		}
-		if sr := newSnippet(doc, rel, cfg, k, v, sn.key, sn.level); sr != nil && sr.cmd != "" {
-			out = append(out, sr)
+		for _, module := range []string{"proxy", "grpc"} {
+			if sr := newSnippet(doc, rel, cfg, k, v, sn.key, sn.level, module); sr != nil && sr.cmd != "" {
+				out = append(out, sr)
+			}
 		}
 	}
 	return out
@@ -333,7 +360,7 @@ var chartNameRE = regexp.MustCompile(`(^|/)ingress-nginx$`)
 // set upstream groups, and the controller releases named in one file.
 func scanBackends(rel string, data []byte) (sites []*site, snippets []*snippetRef, versions []versionRef) {
 	text := string(data)
-	if !strings.Contains(text, "backend-protocol") && !strings.Contains(text, "proxy_ssl_conf_command") && !strings.Contains(text, "ingress-nginx") &&
+	if !strings.Contains(text, "backend-protocol") && !strings.Contains(text, "_ssl_conf_command") && !strings.Contains(text, "ingress-nginx") &&
 		!controllerImageRE.MatchString(text) {
 		return nil, nil, nil
 	}
@@ -411,12 +438,16 @@ func attachBackends(sites []*site, snippets []*snippetRef, versions []versionRef
 	for _, v := range versions {
 		distinct[v.version] = true
 	}
-	globalValues := map[string]bool{}
-	for _, sr := range snippets {
-		globalValues[sr.value] = true
-	}
 	for _, s := range sites {
 		nb, ep := s.nb, &s.ep
+		var mine []*snippetRef
+		globalValues := map[string]bool{}
+		for _, sr := range snippets {
+			if sr.module == nb.module {
+				mine = append(mine, sr)
+				globalValues[sr.value] = true
+			}
+		}
 		for i := range versions {
 			if versions[i].file == s.rel && nb.version == nil {
 				nb.version = &versions[i]
@@ -438,17 +469,17 @@ func attachBackends(sites []*site, snippets []*snippetRef, versions []versionRef
 		if ep.LibraryVersion == "" {
 			ep.Attrs["library_note"] = "the controller's OpenSSL version is not known from these files. " + firstHybridReleases
 		}
-		if nb.snippet == nil && len(snippets) > 0 {
+		if nb.snippet == nil && len(mine) > 0 {
 			if len(globalValues) == 1 {
-				nb.snippet = snippets[0]
+				nb.snippet = mine[0]
 			} else {
-				ep.Attrs["snippet_note"] = "several controller-wide snippets set proxy_ssl_conf_command with different lists; which applies was not worked out"
+				ep.Attrs["snippet_note"] = "several controller-wide snippets set " + nb.module + "_ssl_conf_command with different lists; which applies was not worked out"
 			}
 		}
 		if sr := nb.snippet; sr != nil {
 			ep.GroupsSet, ep.GroupsRaw = true, sr.value
 			ep.Groups, ep.Tiers = stack.ParseOpenSSLGroups(sr.value)
-			ep.Sources = append(ep.Sources, finding.Source{Role: "groups", File: sr.rel, Line: sr.line, Text: "proxy_ssl_conf_command " + sr.cmd + " " + sr.value + " (" + sr.key + ")"})
+			ep.Sources = append(ep.Sources, finding.Source{Role: "groups", File: sr.rel, Line: sr.line, Text: sr.directive() + " (" + sr.key + ")"})
 		}
 		// Protocols: the annotation when proxy-ssl-secret is set, otherwise
 		// the default of the controller's nginx.
@@ -483,9 +514,7 @@ exit 0`, backendPort), "pledge-connect"}
 
 func (s *site) backendRig(ep finding.Endpoint) ([]*stack.Rig, error) {
 	nb := s.nb
-	if nb.protocol == "GRPCS" {
-		return nil, &stack.ErrNoRig{Reason: "a GRPCS backend is dialled with grpc_pass grpcs://, which the proxy-ssl-* annotations and proxy_ssl_* directives do not configure (" + ingressNginxSource + "), and the rig sends HTTP requests only. No handshake was run."}
-	}
+	mod := nb.module
 	img := nginx.DefaultImage
 	if t := ep.Attrs["test_image"]; t != "" {
 		img = t
@@ -505,7 +534,7 @@ func (s *site) backendRig(ep finding.Endpoint) ([]*stack.Rig, error) {
 		protocols = nginxDefaultProtocols(nb.build.nginx)
 	}
 	if protocols != "" {
-		if err := directive(&loc, "proxy_ssl_protocols", protocols); err != nil {
+		if err := directive(&loc, mod+"_ssl_protocols", protocols); err != nil {
 			return nil, err
 		}
 	}
@@ -524,9 +553,13 @@ func (s *site) backendRig(ep finding.Endpoint) ([]*stack.Rig, error) {
 		if sr.level == "http" {
 			b = &http
 		}
-		if err := directive(b, "proxy_ssl_conf_command", sr.cmd+" "+sr.value); err != nil {
+		if err := directive(b, mod+"_ssl_conf_command", sr.cmd+" "+sr.value); err != nil {
 			return nil, err
 		}
+	}
+	pass := "proxy_pass https://$http_x_pledge_upstream;"
+	if mod == "grpc" {
+		pass = "grpc_pass grpcs://$http_x_pledge_upstream;"
 	}
 	conf := `# Generated by Pledge for testing only. Never written to the repository.
 pid /tmp/pledge-nginx.pid;
@@ -539,28 +572,34 @@ http {
     fastcgi_temp_path /tmp/pledge-fastcgi;
     uwsgi_temp_path /tmp/pledge-uwsgi;
     scgi_temp_path /tmp/pledge-scgi;
-    proxy_ssl_session_reuse off;
+    ` + mod + `_ssl_session_reuse off;
 ` + strings.ReplaceAll(http.String(), "            ", "    ") + `    server {
         listen 127.0.0.1:` + strconv.Itoa(backendPort) + `;
         location / {
-            proxy_pass https://$http_x_pledge_upstream;
-            proxy_ssl_verify on;
-            proxy_ssl_verify_depth 2;
-            proxy_ssl_trusted_certificate /pledge/roots.pem;
-            proxy_ssl_name $http_x_pledge_name;
-            proxy_connect_timeout 5s;
-            proxy_read_timeout 15s;
+            ` + pass + `
+            ` + mod + `_ssl_verify on;
+            ` + mod + `_ssl_verify_depth 2;
+            ` + mod + `_ssl_trusted_certificate /pledge/roots.pem;
+            ` + mod + `_ssl_name $http_x_pledge_name;
+            ` + mod + `_connect_timeout 5s;
+            ` + mod + `_read_timeout 15s;
 ` + loc.String() + `        }
     }
 }
 `
 	const path = "/pledge/nginx-backend.conf"
-	what := "nginx's default proxy_ssl_protocols"
+	what := "nginx's default " + mod + "_ssl_protocols"
 	if len(carried) > 0 {
 		what = strings.Join(carried, "; ")
 	}
-	note := fmt.Sprintf("extract: tested the backend TLS that ingress-nginx renders for Ingress %s (%s) as nginx proxy directives on stock %s: %s. The controller itself was not started, so its nginx build and OpenSSL were not tested.", s.ep.Name, s.rel, img, what)
+	note := fmt.Sprintf("extract: tested the backend TLS that ingress-nginx renders for Ingress %s (%s) as nginx %s directives on stock %s: %s. The controller itself was not started, so its nginx build and OpenSSL were not tested.", s.ep.Name, s.rel, mod, img, what)
 	switch {
+	case mod == "grpc":
+		note += " The backend protocol is GRPCS, which the controller dials with grpc_pass grpcs:// and no grpc_ssl_* directive of its own, so nginx's grpc_ssl_* defaults apply."
+		if len(nb.ignored) > 0 {
+			note += " The proxy-ssl-* annotations render as proxy_ssl_* directives, which grpc_pass does not read, so the controller's connection ignores " + strings.Join(nb.ignored, ", ") + "."
+		}
+		note += " The rig's request reached nginx over HTTP/1.1, which grpc_pass forwards over HTTP/2; the handshake does not depend on it."
 	case nb.secret != "":
 		note += " proxy-ssl-secret is set, so the controller renders proxy_ssl_protocols and proxy_ssl_ciphers; that assumes the Secret holds ca.crt, as the annotation requires."
 	case len(nb.ignored) > 0:
@@ -570,7 +609,7 @@ http {
 		note += fmt.Sprintf(" The protocol list is nginx %s's default, written out because the stock image's nginx has another.", nb.build.nginx)
 	}
 	if nb.snippet != nil {
-		note += " Of " + nb.snippet.where() + " only the proxy_ssl_conf_command line was carried."
+		note += " Of " + nb.snippet.where() + " only the " + mod + "_ssl_conf_command line was carried."
 	}
 	note += fmt.Sprintf(" The backend's address, the client certificate and certificate verification were replaced: nginx proxied each request to the test server it named and trusted the test servers' throwaway CA; session reuse was turned off so each handshake is a full one. A request to a plain-HTTP server added on 127.0.0.1:%d was proxied to each of Pledge's test servers, which recorded the ClientHello nginx sent. No backend the application talks to was contacted.", backendPort)
 	return []*stack.Rig{{
@@ -641,7 +680,7 @@ func (d *ydoc) blockEnd(keyN, val *yaml.Node) (end int, indent string, ok bool) 
 	return end, indent, true
 }
 
-// setSnippetGroups changes the group list of the proxy_ssl_conf_command
+// setSnippetGroups changes the group list of the proxy_ or grpc_ssl_conf_command
 // line in a snippet, in place.
 func setSnippetGroups(sr *snippetRef, want string) ([]byte, error) {
 	d := sr.doc
@@ -654,11 +693,11 @@ func setSnippetGroups(sr *snippetRef, want string) ([]byte, error) {
 		return nil, fmt.Errorf("line %d: cannot locate the snippet", sr.keyN.Line)
 	}
 	for _, m := range confCmdRE.FindAllSubmatchIndex(d.data[start:end], -1) {
-		if string(d.data[start+m[4]:start+m[5]]) == sr.value {
-			return d.splice(start+m[4], start+m[5], want), nil
+		if string(d.data[start+m[2]:start+m[3]]) == sr.module && string(d.data[start+m[6]:start+m[7]]) == sr.value {
+			return d.splice(start+m[6], start+m[7], want), nil
 		}
 	}
-	return nil, fmt.Errorf("line %d: the proxy_ssl_conf_command line is not written verbatim in the file, so it cannot be edited in place", sr.line)
+	return nil, fmt.Errorf("line %d: the %s_ssl_conf_command line is not written verbatim in the file, so it cannot be edited in place", sr.line, sr.module)
 }
 
 func nextKeyOffset(d *ydoc, parent, key *yaml.Node) int {
@@ -694,8 +733,13 @@ func appendToSnippet(sr *snippetRef, line string) ([]byte, error) {
 func noRouteReason(s *site, kx policy.KX) string {
 	nb := s.nb
 	var b strings.Builder
-	b.WriteString("ingress-nginx has no annotation or ConfigMap key that sets the key exchange groups of the connection to the backend: the proxy-ssl-* annotations set only the client certificate and CA, ciphers, protocols, verification, name and SNI, and only when proxy-ssl-secret is set, and the controller's template renders no proxy_ssl_conf_command (" + ingressNginxSource + "). ")
-	b.WriteString("The only route is raw nginx configuration, `proxy_ssl_conf_command Groups " + stack.OpenSSLGroups(kx) + ";`, in a configuration-snippet or server-snippet annotation, which the controller drops unless allow-snippet-annotations is \"true\" and annotations-risk-level is \"Critical\" (the defaults are false and High), or in the controller ConfigMap's http-snippet, which applies to every backend. This Ingress has no snippet to add it to, and Pledge does not add a raw snippet on its own. ")
+	if nb.module == "grpc" {
+		b.WriteString("This is a GRPCS backend, which ingress-nginx dials with grpc_pass grpcs://, rendering no grpc_ssl_* directive at all; the proxy-ssl-* annotations render proxy_ssl_* directives, which grpc_pass does not read (" + ingressNginxSource + "). ")
+		b.WriteString("The only route is raw nginx configuration, `grpc_ssl_conf_command Groups " + stack.OpenSSLGroups(kx) + ";`, in a configuration-snippet or server-snippet annotation, which the controller drops unless allow-snippet-annotations is \"true\" and annotations-risk-level is \"Critical\" (the defaults are false and High), or in the controller ConfigMap's http-snippet, which applies to every GRPCS backend. This Ingress has no snippet to add it to, and Pledge does not add a raw snippet on its own. ")
+	} else {
+		b.WriteString("ingress-nginx has no annotation or ConfigMap key that sets the key exchange groups of the connection to the backend: the proxy-ssl-* annotations set only the client certificate and CA, ciphers, protocols, verification, name and SNI, and only when proxy-ssl-secret is set, and the controller's template renders no proxy_ssl_conf_command (" + ingressNginxSource + "). ")
+		b.WriteString("The only route is raw nginx configuration, `proxy_ssl_conf_command Groups " + stack.OpenSSLGroups(kx) + ";`, in a configuration-snippet or server-snippet annotation, which the controller drops unless allow-snippet-annotations is \"true\" and annotations-risk-level is \"Critical\" (the defaults are false and High), or in the controller ConfigMap's http-snippet, which applies to every backend. This Ingress has no snippet to add it to, and Pledge does not add a raw snippet on its own. ")
+	}
 	switch {
 	case nb.build != nil && nb.build.openssl == "3.5":
 		fmt.Fprintf(&b, "The controller named in this repository (v%s, %s) is built with OpenSSL 3.5, which offers the hybrid by default whenever TLS 1.3 is allowed to the backend; its default list (X25519MLKEM768, then X25519, P-256 and other classical groups) is not the %s profile's. ", nb.version.version, s.ep.Attrs["controller_build"], kx.Profile)
@@ -718,9 +762,7 @@ func noRouteReason(s *site, kx policy.KX) string {
 func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, fc stack.FixContext) (*stack.Change, error) {
 	nb := s.nb
 	where := "`" + s.rel + "`"
-	if nb.protocol == "GRPCS" {
-		return nil, &stack.Blocked{Reason: "A GRPCS backend is dialled with grpc_pass, which no ingress-nginx annotation configures for TLS."}
-	}
+	mod := nb.module
 	if lib := s.ep.LibraryVersion; lib != "" {
 		if ok, known := finding.LibrarySupportsHybrid("OpenSSL", lib); known && !ok {
 			return nil, &stack.Blocked{
@@ -745,7 +787,7 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		}
 	}
 	if kx.TLS12 == "disable" && nb.secret == "" && (route == nil || route.level == "http") && appendTo == nil {
-		return nil, &stack.Blocked{Reason: "The policy disables TLS 1.2, and without proxy-ssl-secret ingress-nginx renders no proxy_ssl_protocols for this backend. The only place to restrict it is a snippet on this Ingress, and it has none."}
+		return nil, &stack.Blocked{Reason: "The policy disables TLS 1.2, and ingress-nginx renders no " + mod + "_ssl_protocols for this backend. The only place to restrict it is a snippet on this Ingress, and it has none."}
 	}
 
 	ch := &stack.Change{}
@@ -769,7 +811,7 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		}
 		if did {
 			files[route.rel] = true
-			ch.Steps = append(ch.Steps, fmt.Sprintf("Set `proxy_ssl_conf_command %s` to `%s` in %s (was `%s`).", route.cmd, want, route.where(), old))
+			ch.Steps = append(ch.Steps, fmt.Sprintf("Set `%s_ssl_conf_command %s` to `%s` in %s (was `%s`).", mod, route.cmd, want, route.where(), old))
 			if route.level == "http" || !strings.HasPrefix(route.key, annPrefix) {
 				ch.Notes = append(ch.Notes, fmt.Sprintf("%s is controller-wide: the new list applies to the backend connections of every Ingress this controller serves, not only %s.", route.where(), s.ep.Name))
 			}
@@ -779,7 +821,7 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		did, err := editBackend(r, ep.ID, func(s *site) (string, *ydoc, []byte, error) {
 			for _, sr := range s.nb.snippets {
 				if sr.key == key {
-					out, err := appendToSnippet(sr, "proxy_ssl_conf_command Groups "+want+";")
+					out, err := appendToSnippet(sr, mod+"_ssl_conf_command Groups "+want+";")
 					return sr.rel, sr.doc, out, err
 				}
 			}
@@ -790,7 +832,7 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		}
 		if did {
 			files[s.rel] = true
-			ch.Steps = append(ch.Steps, fmt.Sprintf("Added `proxy_ssl_conf_command Groups %s;` to the existing %s annotation in %s.", want, strings.TrimPrefix(key, annPrefix), where))
+			ch.Steps = append(ch.Steps, fmt.Sprintf("Added `%s_ssl_conf_command Groups %s;` to the existing %s annotation in %s.", mod, want, strings.TrimPrefix(key, annPrefix), where))
 			ch.Notes = append(ch.Notes, "ingress-nginx has no annotation for upstream key exchange groups, so the change goes into the snippet this Ingress already uses. Snippet annotations take effect only while the controller allows them (allow-snippet-annotations \"true\" and annotations-risk-level \"Critical\"); the existing snippet on this Ingress suggests it does, but the controller's settings were not seen.")
 		}
 	}
@@ -833,10 +875,10 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		did, err := editBackend(r, ep.ID, func(s *site) (string, *ydoc, []byte, error) {
 			for _, sr := range s.nb.snippets {
 				if sr.key == key {
-					if strings.Contains(sr.val.Value, "proxy_ssl_protocols TLSv1.3;") {
+					if strings.Contains(sr.val.Value, mod+"_ssl_protocols TLSv1.3;") {
 						return sr.rel, sr.doc, nil, nil
 					}
-					out, err := appendToSnippet(sr, "proxy_ssl_protocols TLSv1.3;")
+					out, err := appendToSnippet(sr, mod+"_ssl_protocols TLSv1.3;")
 					return sr.rel, sr.doc, out, err
 				}
 			}
@@ -847,7 +889,7 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		}
 		if did {
 			files[s.rel] = true
-			ch.Steps = append(ch.Steps, fmt.Sprintf("Added `proxy_ssl_protocols TLSv1.3;` to the %s annotation in %s, because the policy disables TLS 1.2.", strings.TrimPrefix(key, annPrefix), where))
+			ch.Steps = append(ch.Steps, fmt.Sprintf("Added `%s_ssl_protocols TLSv1.3;` to the %s annotation in %s, because the policy disables TLS 1.2.", mod, strings.TrimPrefix(key, annPrefix), where))
 		}
 	}
 	if len(ch.Steps) == 0 {
@@ -858,6 +900,9 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 	}
 	sort.Strings(ch.Files)
 	ch.Summary = fmt.Sprintf("Sets the key exchange of ingress-nginx's connection to the backend of %s to %s under the %s profile.", s.ep.Name, want, kx.Profile)
+	if mod == "grpc" {
+		ch.Notes = append(ch.Notes, "This is a GRPCS backend: ingress-nginx dials it with grpc_pass, so the groups are set with grpc_ssl_conf_command; the proxy-ssl-* annotations do not reach this connection.")
+	}
 	ch.Notes = append(ch.Notes,
 		"The ingress-nginx controller was not started. The rendered proxy directives were tested on a stock nginx built with OpenSSL 3.5. The controller's own nginx accepts this group list only if it is built with OpenSSL 3.5 or newer: "+firstHybridReleases+" An older build rejects the configuration and keeps serving the previous one. Check `nginx -V` in the controller pod before merging.",
 		stack.OutboundNote, Retired)
