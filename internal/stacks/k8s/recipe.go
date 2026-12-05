@@ -204,7 +204,7 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	ch.Files = []string{s.rel}
 	ch.Summary = fmt.Sprintf("Sets ingress-nginx key exchange to %s under the %s profile.", groups, kx.Profile)
 	ch.Notes = append(ch.Notes,
-		"The ingress-nginx controller was not started. The values were tested as nginx directives on a stock nginx built with OpenSSL 3.5. The controller accepts this group list only if its own nginx is built with OpenSSL 3.5 or newer; an older build rejects the configuration and keeps serving the previous one. Check `nginx -V` in the controller pod before merging.",
+		"The ingress-nginx controller's Go process was not started. The values were tested as nginx directives on the controller's own image when the repository names a published release and the image could be pulled, otherwise on a stock nginx built with OpenSSL 3.5; the rig note says which. The controller accepts this group list only if its own nginx is built with OpenSSL 3.5 or newer; an older build rejects the configuration and keeps serving the previous one. Check `nginx -V` in the controller pod before merging.",
 		Retired)
 	if kx.LogGroup {
 		ch.Notes = append(ch.Notes, "No logging was added. To measure which clients still connect classically, add `$ssl_curve` to `log-format-upstream`. The controller's nginx (1.27.1 in v1.13.0 to v1.15.1, measured) writes a group OpenSSL has no short name for by its codepoint, so X25519MLKEM768 appears as `0x11ec`, SecP256r1MLKEM768 as `0x11eb` and SecP384r1MLKEM1024 as `0x11ed`.")

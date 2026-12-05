@@ -268,7 +268,14 @@ func TestIngressBackendRig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		r := rigs[0]
+		// The repository names controller v1.13.0, a published release in
+		// the table: its own image first, stock nginx as the fallback, with
+		// the same configuration.
+		if len(rigs) != 2 || rigs[0].Image != "registry.k8s.io/ingress-nginx/controller:v1.13.0" || !strings.HasPrefix(rigs[0].Notes[0], "controller:") ||
+			!strings.Contains(rigs[0].Notes[0], "nginx 1.27.1, OpenSSL 3.5") || string(rigs[0].Files[0].Content) != string(rigs[1].Files[0].Content) {
+			t.Fatalf("%s: rigs %d, first %s %q", name, len(rigs), rigs[0].Image, rigs[0].Notes)
+		}
+		r := rigs[1]
 		if r.Client == nil || r.Port != 0 || len(r.VersionCmd) != 0 {
 			t.Fatalf("%s: not a client rig: %+v", name, r)
 		}
@@ -348,6 +355,11 @@ func TestEngineBlocksSynologyBackend(t *testing.T) {
 	if !strings.Contains(out.Blocker, "v1.15.1") || !strings.Contains(out.Blocker, "OpenSSL 3.5") || !strings.Contains(out.Blocker, `"TLSv1.2"`) {
 		t.Errorf("blocker: %s", out.Blocker)
 	}
+	// Chart 4.15.1 names a published release: the baseline ran on the
+	// controller's own image (stock nginx only when it cannot be pulled).
+	if len(out.RigNotes) == 0 || !strings.HasPrefix(out.RigNotes[0], "controller:") || !strings.Contains(out.RigNotes[0], "controller:v1.15.1") {
+		t.Errorf("rig notes: %v", out.RigNotes)
+	}
 }
 
 // Envoy Gateway backendTLS from a real repository, as an upstream cluster.
@@ -372,5 +384,25 @@ func TestEngineFixesEnvoyProxyBackendTLS(t *testing.T) {
 	}
 	if notes := strings.Join(out.Notes, " "); !strings.Contains(notes, stack.OutboundNote) {
 		t.Errorf("notes: %v", out.Notes)
+	}
+}
+
+// No controller release in the repository, a rebuilt image, or the switch:
+// stock nginx only.
+func TestBackendRigStockOnly(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"no release": {"k8s/ing.yaml": backendIngresses},
+		"rebuild":    {"k8s/ing.yaml": backendIngresses, "d.yaml": "containers:\n- image: mcr.microsoft.com/oss/kubernetes/ingress/nginx-ingress-controller:v1.13.0\n"},
+	} {
+		dir := writeTree(t, files)
+		rigs, err := (Stack{}).Rig(repo.Open(dir), backendEndpoints(t, dir)["tls12"])
+		if err != nil || len(rigs) != 1 || !strings.HasPrefix(rigs[0].Notes[0], "extract:") {
+			t.Errorf("%s: %v %d", name, err, len(rigs))
+		}
+	}
+	t.Setenv("PLEDGE_K8S_STOCK_ONLY", "1")
+	dir := writeTree(t, map[string]string{"k8s/ing.yaml": backendIngresses, "d.yaml": "containers:\n- image: registry.k8s.io/ingress-nginx/controller:v1.13.0\n"})
+	if rigs, _ := (Stack{}).Rig(repo.Open(dir), backendEndpoints(t, dir)["tls12"]); len(rigs) != 1 {
+		t.Errorf("switch: %d rigs", len(rigs))
 	}
 }

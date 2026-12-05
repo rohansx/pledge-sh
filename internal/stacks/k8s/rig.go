@@ -115,21 +115,34 @@ func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 		fmt.Fprintf(&body, "        %s %s;\n", d.directive, d.value)
 	}
 	const conf = "/pledge/nginx.conf"
-	return []*stack.Rig{{
-		Image: img,
-		Files: []stack.FileMount{
-			{Container: conf, Content: wrapper(body.String())},
-			{Container: "/pledge/cert.pem", Cert: "cert"},
-			{Container: "/pledge/key.pem", Cert: "key"},
-		},
-		Cmd:        []string{"nginx", "-c", conf, "-g", "daemon off;"},
-		ConfigTest: []string{"nginx", "-t", "-c", conf},
-		Port:       443, ServerName: "pledge-throwaway.test", HealthPath: "/",
-		ServerLog: probeLog,
-		// No VersionCmd: the library in this container is stock nginx's, not
-		// the controller's, and must not be recorded as the endpoint's.
-		Notes: []string{fmt.Sprintf("extract: tested ssl-protocols and ssl-ecdh-curve as nginx directives in a minimal server on stock %s; the ingress-nginx controller itself was not started, so its nginx build, its OpenSSL version and its other settings were not tested.", img)},
-	}}, nil
+	rig := func(image, note string) *stack.Rig {
+		return &stack.Rig{
+			Image: image,
+			Files: []stack.FileMount{
+				{Container: conf, Content: wrapper(body.String())},
+				{Container: "/pledge/cert.pem", Cert: "cert"},
+				{Container: "/pledge/key.pem", Cert: "key"},
+			},
+			Cmd:        []string{"nginx", "-c", conf, "-g", "daemon off;"},
+			ConfigTest: []string{"nginx", "-t", "-c", conf},
+			Port:       443, ServerName: "pledge-throwaway.test", HealthPath: "/",
+			ServerLog: probeLog,
+			// No VersionCmd: the release table, not the container, names the
+			// controller's library.
+			Notes: []string{note},
+		}
+	}
+	var rigs []*stack.Rig
+	if s.image != nil && upstreamImage(s.image.image) {
+		v := &versionRef{file: s.image.file, line: s.image.line, text: s.image.image, version: s.image.version, upstream: true}
+		if b, ok := controllerBuilds[s.image.version]; ok {
+			if ci := controllerTestImage(ep, v, &b); ci != "" {
+				rigs = append(rigs, rig(ci, fmt.Sprintf("controller: tested ssl-protocols and ssl-ecdh-curve as nginx directives in a minimal server on the controller's own image %s (nginx %s, OpenSSL %s); its nginx binary and OpenSSL ran, its Go process, templates and other settings did not.", ci, b.nginx, b.openssl)))
+			}
+		}
+	}
+	rigs = append(rigs, rig(img, fmt.Sprintf("extract: tested ssl-protocols and ssl-ecdh-curve as nginx directives in a minimal server on stock %s; the ingress-nginx controller itself was not started, so its nginx build, its OpenSSL version and its other settings were not tested.", img)))
+	return rigs, nil
 }
 
 // gatewayBackendRig runs Envoy Gateway backend TLS settings (EnvoyProxy

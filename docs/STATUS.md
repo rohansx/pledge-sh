@@ -30,7 +30,7 @@ Fixed since, each with a unit test: a Go server governed by `godebug tlsmlkem=0`
 | HAProxy | NetworkCats/rustyip, mnahkies/shoe-string-server | The repository's own config on haproxy:3.2; Jinja template by extraction |
 | Apache httpd | ployt0/wp_app_api, JBlond/debian_build_apache24, h5bp/server-configs-apache | Snippet in a minimal httpd 2.4 |
 | Envoy | madhon/KongGatewayDemo, EternisAI/enchanted-proxy | The repository's bootstrap on Envoy 1.37 |
-| Kubernetes ingress | NickKeller/NginxIngressController, sergelogvinov/gitops-examples | The directives on stock nginx. **No ingress controller image was run.** |
+| Kubernetes ingress | NickKeller/NginxIngressController, sergelogvinov/gitops-examples | The directives on the controller's own published image when the repository names a release in the measured table, else on stock nginx. **The controller's Go process and templates are never run.** |
 | Go services | orkunkaraduman/go-httpproxy, go-fed/testsuite | The repository's own program compiled and started, or a generated server with the same settings |
 | Node.js | 0xdbe-example/nodejs-https-server, millix/millix-node | The `ecdhCurve` option extracted into a small server on node:24 (OpenSSL 3.5); a Dockerfile on Node.js 20 is moved to a newer base image |
 | Python | mammon-ircd/mammon, ecog-io/iso15118, hivesolutions/netius | `set_ecdh_curve` rewritten to `set_groups` and run on python:3.15; a context shared by a server and a client is blocked |
@@ -202,7 +202,7 @@ Which controllers can offer the hybrid at all: **measured on 5 December 2026** b
 - The controller's nginx is built without the uwsgi and scgi modules, so the rigs' `uwsgi_temp_path` and `scgi_temp_path` lines made it refuse the configuration. They were removed (stock nginx does not need them either).
 - Its nginx 1.27.1 logs `$ssl_curve` for a group OpenSSL has no short name for as the codepoint: X25519MLKEM768 is written `0x11ec`. The server-log cross-check (S1) now accepts a codepoint, and the advice to log `$ssl_curve` in `log-format-upstream` says what to expect.
 
-The controller itself (its Go process, its templates, a Kubernetes API) was still not started; what runs is its nginx binary with the directives the template would render.
+The controller itself (its Go process, its templates, a Kubernetes API) was still not started; what runs is its nginx binary with the directives the template would render. Real jobs now do the same whenever the repository names a published release (see below); before, only this test did.
 
 What Pledge does with an ingress-nginx backend:
 
@@ -244,7 +244,7 @@ Measured facts:
 
 Not verified, and limits a reviewer should know:
 
-- **No ingress controller and no Envoy Gateway was run.** The proofs show what stock nginx 1.29 and stock Envoy 1.37 offer with the rendered settings; the controller's own nginx (1.27.1 in v1.13 to v1.15) and OpenSSL, and the Envoy build a gateway deploys, were not tested, and the release-to-OpenSSL table comes from build files, not from a pulled image.
+- **No Envoy Gateway was run, and the ingress-nginx controller's Go process never runs.** Since 5 December 2026 a job whose repository names a published ingress-nginx release in the measured table (an upstream image tag or a chart version) runs its rigs on that release's own image (`registry.k8s.io/ingress-nginx/controller:vX.Y.Z`), with its nginx and OpenSSL. Stock nginx 1.29 is the fallback when the image cannot be pulled, and the only choice when no release is named or the image is a rebuild under another registry. `PLEDGE_K8S_STOCK_ONLY=1` turns this off. The rig note says which ran. Envoy Gateway settings are still tested on stock Envoy 1.37.
 - The ingress-nginx rig assumes a `proxy-ssl-secret` Secret holds `ca.crt` (the template renders the protocols only then); the Secret is never read.
 - Whether snippet annotations are allowed on the cluster (`allow-snippet-annotations`, `annotations-risk-level`) cannot be seen from a repository; the fixed erlmcp Ingress already carried a snippet, which is the only evidence.
 - Precedence between several snippets (an Ingress snippet and a ConfigMap `location-snippet` both setting the groups) is not worked out; with different controller-wide lists the endpoint is left without a group source and says so.

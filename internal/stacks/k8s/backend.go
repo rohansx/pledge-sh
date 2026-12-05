@@ -39,6 +39,7 @@ package k8s
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -759,7 +760,7 @@ http {
 	if len(carried) > 0 {
 		what = strings.Join(carried, "; ")
 	}
-	note := fmt.Sprintf("extract: tested the backend TLS that ingress-nginx renders for Ingress %s (%s) as nginx %s directives on stock %s: %s. The controller itself was not started, so its nginx build and OpenSSL were not tested.", s.ep.Name, s.rel, mod, img, what)
+	note := ""
 	switch {
 	case mod == "grpc":
 		note += " The backend protocol is GRPCS, which the controller dials with grpc_pass grpcs:// and no grpc_ssl_* directive of its own, so nginx's grpc_ssl_* defaults apply."
@@ -779,20 +780,40 @@ http {
 		note += " Of " + nb.snippet.where() + " only the " + mod + "_ssl_conf_command line was carried."
 	}
 	note += fmt.Sprintf(" The backend's address, the client certificate and certificate verification were replaced: nginx proxied each request to the test server it named and trusted the test servers' throwaway CA; session reuse was turned off so each handshake is a full one. A request to a plain-HTTP server added on 127.0.0.1:%d was proxied to each of Pledge's test servers, which recorded the ClientHello nginx sent. No backend the application talks to was contacted.", backendPort)
-	return []*stack.Rig{{
-		Image: img,
-		Files: []stack.FileMount{
-			{Container: path, Content: []byte(conf)},
-			{Container: "/pledge/roots.pem", Cert: "roots"},
-		},
-		Cmd:        []string{"nginx", "-c", path, "-g", "daemon off;"},
-		ConfigTest: []string{"nginx", "-t", "-c", path},
-		ServerName: "pledge-throwaway.test",
-		// No VersionCmd: the library in this container is stock nginx's, not
-		// the controller's, and must not be recorded as the endpoint's.
-		Client: &stack.ClientRig{Ready: backendReady, Connect: backendConnect},
-		Notes:  []string{note},
-	}}, nil
+	rig := func(image, first string) *stack.Rig {
+		return &stack.Rig{
+			Image: image,
+			Files: []stack.FileMount{
+				{Container: path, Content: []byte(conf)},
+				{Container: "/pledge/roots.pem", Cert: "roots"},
+			},
+			Cmd:        []string{"nginx", "-c", path, "-g", "daemon off;"},
+			ConfigTest: []string{"nginx", "-t", "-c", path},
+			ServerName: "pledge-throwaway.test",
+			// No VersionCmd: the release table, not the container, names the
+			// controller's library.
+			Client: &stack.ClientRig{Ready: backendReady, Connect: backendConnect},
+			Notes:  []string{first + note},
+		}
+	}
+	var rigs []*stack.Rig
+	if ci := controllerTestImage(ep, nb.version, nb.build); ci != "" {
+		rigs = append(rigs, rig(ci, fmt.Sprintf("controller: tested the backend TLS that ingress-nginx renders for Ingress %s (%s) as nginx %s directives on the controller's own image %s (nginx %s, OpenSSL %s): %s. Its nginx binary and OpenSSL ran; its Go process and templates did not.", s.ep.Name, s.rel, mod, ci, nb.build.nginx, nb.build.openssl, what)))
+	}
+	rigs = append(rigs, rig(img, fmt.Sprintf("extract: tested the backend TLS that ingress-nginx renders for Ingress %s (%s) as nginx %s directives on stock %s: %s. The controller itself was not started, so its nginx build and OpenSSL were not tested.", s.ep.Name, s.rel, mod, img, what)))
+	return rigs, nil
+}
+
+// controllerTestImage is the released controller image to run a rig on:
+// the release the repository names, when it is a published image in the
+// measured table. A rig on it runs the controller's own nginx and OpenSSL;
+// the stock rig after it is the fallback when the image cannot be pulled.
+// PLEDGE_K8S_STOCK_ONLY=1 turns it off.
+func controllerTestImage(ep finding.Endpoint, v *versionRef, b *controllerBuild) string {
+	if ep.Attrs["test_image"] != "" || v == nil || b == nil || !v.upstream || os.Getenv("PLEDGE_K8S_STOCK_ONLY") == "1" {
+		return ""
+	}
+	return "registry.k8s.io/ingress-nginx/controller:v" + v.version
 }
 
 // --- recipe ---
@@ -1079,7 +1100,7 @@ func fixNginxBackend(r *repo.Repo, s *site, ep finding.Endpoint, kx policy.KX, f
 		ch.Notes = append(ch.Notes, "This is a GRPCS backend: ingress-nginx dials it with grpc_pass, so the groups are set with grpc_ssl_conf_command; the proxy-ssl-* annotations do not reach this connection.")
 	}
 	ch.Notes = append(ch.Notes,
-		"The ingress-nginx controller was not started. The rendered proxy directives were tested on a stock nginx built with OpenSSL 3.5. The controller's own nginx accepts this group list only if it is built with OpenSSL 3.5 or newer: "+firstHybridReleases+" An older build rejects the configuration and keeps serving the previous one. Check `nginx -V` in the controller pod before merging.",
+		"The ingress-nginx controller's Go process was not started. The rendered proxy directives were tested on the controller's own image when the repository names a published release and the image could be pulled, otherwise on a stock nginx built with OpenSSL 3.5; the rig note says which. The controller's own nginx accepts this group list only if it is built with OpenSSL 3.5 or newer: "+firstHybridReleases+" An older build rejects the configuration and keeps serving the previous one. Check `nginx -V` in the controller pod before merging.",
 		stack.OutboundNote, Retired)
 	ch.Affected = append(stack.AffectedClients(fc.Baseline, kx), stack.AffectedServersOpenSSL(fc.Baseline, kx)...)
 	return ch, nil
