@@ -399,3 +399,39 @@ func TestCrossFileSettingsClassAndEnv(t *testing.T) {
 		"app/config.py:9 ES384 python/PyJWT default P-384 | AUTH-STOPGAP recorded", // P-384 is the policy's stopgap
 	})
 }
+
+// hasura-backend-plus: a config getter returns process.env.JWT_ALGORITHM ||
+// 'RS256', and the jose module reads CONFIG_JWT.ALGORITHM (first on line 19).
+func TestDetectNodeEnvDefaultAcrossFiles(t *testing.T) {
+	_, eps := detectPin(t, realrepo.HasuraBackendPlus)
+	var got []string
+	for _, r := range rows(eps) {
+		if strings.HasPrefix(r, "src/shared/config/authentication/jwt.ts:") {
+			got = append(got, r)
+		}
+	}
+	same(t, got, []string{"src/shared/config/authentication/jwt.ts:12 RS256 node/jose default ? | AUTH-JWT-CLASSICAL blocked"})
+	for _, e := range eps {
+		if e.File == "src/shared/config/authentication/jwt.ts" && (!strings.Contains(e.Attrs["detail"], "JWT_ALGORITHM") || !strings.Contains(e.Attrs["detail"], "src/shared/jwt.ts:19")) {
+			t.Errorf("detail: %q", e.Attrs["detail"])
+		}
+	}
+}
+
+func TestNodeEnvDefaultShapes(t *testing.T) {
+	src := "import jwt from 'jsonwebtoken'\n" +
+		"const ALG = process.env.JWT_ALG ?? 'ES256'\n" +
+		"export const cfg = { algorithm: process.env['TOKEN_ALG'] || \"RS384\" }\n" +
+		"const port = process.env.PORT || '8080'\n"
+	var got []string
+	for _, h := range scanNode([]byte(src)) {
+		got = append(got, fmt.Sprintf("%d %s %s %s", h.line, h.role, h.alg, h.note))
+	}
+	want := []string{
+		"2 default ES256 constant ALG, default of environment variable JWT_ALG",
+		"3 default RS384 constant algorithm, default of environment variable TOKEN_ALG",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got:\n%s", strings.Join(got, "\n"))
+	}
+}

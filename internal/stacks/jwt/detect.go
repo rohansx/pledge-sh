@@ -133,6 +133,49 @@ func settings(toks []token, sep string, single, plural []string, assign string) 
 	return out
 }
 
+// nodeExtras finds the default of an environment variable:
+// process.env.VAR || 'ALG', process.env['VAR'] ?? 'ALG'. The name it is given
+// (NAME = ..., name: ..., or a getter get NAME() { return ... }) lets
+// another module's read be traced to it.
+func nodeExtras(toks []token) (out []hit) {
+	for i := 0; i+5 < len(toks); i++ {
+		if toks[i].kind != tIdent || toks[i].text != "process" || !is(toks[i+1], tPunct, ".") || toks[i+2].text != "env" {
+			continue
+		}
+		j, env := i+3, ""
+		switch {
+		case is(toks[j], tPunct, ".") && toks[j+1].kind == tIdent:
+			env, j = toks[j+1].text, j+2
+		case is(toks[j], tPunct, "[") && toks[j+1].kind == tString && j+2 < len(toks) && is(toks[j+2], tPunct, "]"):
+			env, j = toks[j+1].text, j+3
+		default:
+			continue
+		}
+		if j+2 >= len(toks) || !((is(toks[j], tPunct, "|") && is(toks[j+1], tPunct, "|")) || (is(toks[j], tPunct, "?") && is(toks[j+1], tPunct, "?"))) ||
+			toks[j+2].kind != tString || !algs[toks[j+2].text] {
+			continue
+		}
+		note := "default of environment variable " + env
+		name := ""
+		switch {
+		case i >= 2 && (is(toks[i-1], tPunct, "=") || is(toks[i-1], tPunct, ":")) && (toks[i-2].kind == tIdent || toks[i-2].kind == tString):
+			name = toks[i-2].text
+		case i >= 1 && toks[i-1].text == "return":
+			for k := i - 2; k >= 1 && k >= i-8; k-- {
+				if toks[k-1].kind == tIdent && toks[k-1].text == "get" && toks[k].kind == tIdent && k+1 < len(toks) && is(toks[k+1], tPunct, "(") {
+					name = toks[k].text
+					break
+				}
+			}
+		}
+		if name != "" && isAlgName(name) {
+			note = "constant " + name + ", " + note
+		}
+		out = append(out, hit{role: "default", alg: toks[j+2].text, line: toks[j+2].line, note: note})
+	}
+	return out
+}
+
 // nodeLibrary names the JWT package a JavaScript or TypeScript module
 // imports or requires, if any.
 func nodeLibrary(toks []token) string {
@@ -156,7 +199,7 @@ func scanNode(data []byte) []hit {
 	if lib == "jose" {
 		single = append(single, "alg")
 	}
-	hits := settings(toks, ":", single, []string{"algorithms"}, "=")
+	hits := append(settings(toks, ":", single, []string{"algorithms"}, "="), nodeExtras(toks)...)
 	for i := range hits {
 		hits[i].language, hits[i].library = "node", lib
 	}
@@ -257,7 +300,9 @@ var (
 	pyCross = crossLang{"python", stylePy, pyLibrary, func(toks []token) []hit {
 		return append(settings(toks, "=", nil, nil, "="), pyExtras(toks)...)
 	}}
-	nodeCross = crossLang{"node", styleJS, nodeLibrary, func(toks []token) []hit { return settings(toks, ":", nil, nil, "=") }}
+	nodeCross = crossLang{"node", styleJS, nodeLibrary, func(toks []token) []hit {
+		return append(settings(toks, ":", nil, nil, "="), nodeExtras(toks)...)
+	}}
 )
 
 func crossFile(lang crossLang, src map[string][]byte) map[string][]hit {
@@ -286,9 +331,9 @@ func crossFile(lang crossLang, src map[string][]byte) map[string][]hit {
 				continue
 			}
 			name, _, _ := strings.Cut(strings.TrimPrefix(h.note, "constant "), ",")
-			// Module level, or an upper-case class attribute (a settings
-			// class); a lower-case indented name is a local variable.
-			if !unindented[rel][h.line] && (lang.name != "python" || name != strings.ToUpper(name)) {
+			// Module level, or an upper-case attribute (a settings class, a
+			// config object); a lower-case indented name is a local variable.
+			if !unindented[rel][h.line] && name != strings.ToUpper(name) {
 				continue
 			}
 			if len(defs[name]) == 0 {

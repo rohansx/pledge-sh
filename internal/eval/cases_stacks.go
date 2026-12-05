@@ -117,5 +117,8 @@ func init() {
 		Case{ID: "jwt-dell-omnia-env-default", Stack: "jwt", Pin: pin(realrepo.DellOmnia), File: "src/build_stream/app/api/auth/jwt_handler.py", Line: 83,
 			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
 			Why: "algorithm=os.getenv(\"JWT_ALGORITHM\", \"RS256\"): the default is what signs wherever the variable is unset. Reported with the variable named, never changed."},
+		Case{ID: "jwt-hasura-backend-plus-env-getter", Stack: "jwt", Pin: pin(realrepo.HasuraBackendPlus), File: "src/shared/config/authentication/jwt.ts", Line: 12,
+			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
+			Why: "A config getter returns process.env.JWT_ALGORITHM || 'RS256', and the jose module reads CONFIG_JWT.ALGORITHM. Reported at the getter, never changed."},
 	)
 }
