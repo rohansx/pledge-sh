@@ -234,7 +234,7 @@ func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 			s = t.serverUnder(t.scope(ep.File, ep.Attrs["godebug_where"]))
 		}
 		if s == nil {
-			return nil, &stack.ErrNoRig{Reason: "this GODEBUG setting affects outbound connections only (no TLS listener was found in the code it applies to), and it is tied to no single client configuration that could be extracted and tested, so its effect on the program's clients is not verified here."}
+			return []*stack.Rig{t.defaultClientRig(ep)}, nil
 		}
 	} else {
 		for _, o := range t.sites {
@@ -420,5 +420,23 @@ func clientRig(s *site, img string) *stack.Rig {
 	if s.mod == nil || s.mod.toolchain == "" && !s.hasStage {
 		rig.Notes = append(rig.Notes, "The repository does not say which Go toolchain builds this program; "+img+" was used.")
 	}
+	return rig
+}
+
+// defaultClientRig tests a GODEBUG setting that governs outbound
+// connections only: the generated client has no tls.Config settings of its
+// own, so it shows what Go's default client offers with the GODEBUG
+// settings that apply in the setting's scope. Once a setting is removed the
+// same rig runs without it, so the endpoint stays testable after the fix.
+func (t *tree) defaultClientRig(ep finding.Endpoint) *stack.Rig {
+	scope := t.scope(ep.File, ep.Attrs["godebug_where"])
+	cs := &site{kind: "godebug-client", ep: ep, mod: t.modOf(ep.File)}
+	for _, g := range t.gds {
+		if g.disablesHybrid() && t.scope(g.file, g.where) == scope {
+			cs.settings = append(cs.settings, g)
+		}
+	}
+	rig := clientRig(cs, buildImage(cs, ep.Attrs))
+	rig.Notes = append(rig.Notes, fmt.Sprintf("No TLS listener and no single client tls.Config is tied to this setting, so the client tested is Go's default one (an http.Get, or a tls.Config without CurvePreferences) built under %s; a client in the program that sets its own CurvePreferences is a separate endpoint.", scope))
 	return rig
 }

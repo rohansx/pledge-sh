@@ -178,8 +178,9 @@ func TestDetectGrafanaZabbixGodebugDirective(t *testing.T) {
 	dir := realrepo.Checkout(t, realrepo.GrafanaZabbix)
 	eps := detect(t, dir)
 	check(t, eps, []want{{"go.mod", 9, finding.Outbound, nil, finding.PQDisabled}})
-	if _, err := (Stack{}).Rig(repo.Open(dir), eps[0]); err == nil || !strings.Contains(err.Error(), "outbound") {
-		t.Errorf("an outbound-only setting must be reported unverified, got %v", err)
+	// An outbound-only setting is tested on Go's default client with the setting.
+	if rigs, err := (Stack{}).Rig(repo.Open(dir), eps[0]); err != nil || rigs[0].Client == nil || !strings.Contains(rigs[0].Notes[0], "GODEBUG tlsmlkem=0 (go.mod)") {
+		t.Errorf("outbound-only setting: %v %+v", err, rigs)
 	}
 	r := repo.Open(dir)
 	before, _ := r.Read("go.mod")

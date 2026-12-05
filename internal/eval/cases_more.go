@@ -109,6 +109,9 @@ func init() {
 				"go.mod":  "module example.test/web\n\ngo 1.24\n\ngodebug tlsmlkem=0\n",
 				"main.go": "package main\n\nimport (\n\t\"crypto/tls\"\n\t\"net/http\"\n)\n\nfunc main() {\n\tsrv := &http.Server{Addr: \":8443\", TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}\n\tsrv.ListenAndServeTLS(\"tls.crt\", \"tls.key\")\n}\n"},
 			Why: "The hybrid is switched off by a godebug line in go.mod; the flag has to go."},
+		Case{ID: "go-godebug-outbound-grafana-zabbix", Stack: "go", Pin: pin(realrepo.GrafanaZabbix), File: "go.mod", Line: 9, Direction: finding.Outbound,
+			Want: fix.Blocked, WantCode: finding.PQDisabled,
+			Why: "godebug tlsmlkem=0 in the go.mod of a Grafana plugin that only dials out, set on purpose (a comment names servers that mishandle large records). Go's default client with the setting confirms the hybrid is off; removing it brings the hybrid back but leaves Go's own list, and no single tls.Config exists to set the profile's, so the job is blocked, saying both."},
 		Case{ID: "go-godebug-off-server-endpoint", Stack: "go", File: "main.go", Want: fix.Fixed, WantCode: finding.PQDisabled, WantDiff: []string{"-godebug tlsmlkem=0"},
 			Files: map[string]string{
 				"go.mod":  "module example.test/web\n\ngo 1.24\n\ngodebug tlsmlkem=0\n",

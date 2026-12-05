@@ -458,3 +458,37 @@ func TestFixOutboundGetOpenTofu(t *testing.T) {
 		t.Errorf("attempts %+v", out.Attempts)
 	}
 }
+
+// "godebug tlsmlkem=0" in the go.mod of a program that only dials out, with
+// no tls.Config of its own: the setting governs Go's default client. The rig
+// is that default client with the setting, so the finding is confirmed by a
+// handshake. Removing the flag brings the hybrid back but leaves Go's own
+// list, not the profile's, and no single client configuration exists to
+// set one: blocked, saying so, instead of unverified.
+func TestOutboundGodebugIsProvedOnTheDefaultClient(t *testing.T) {
+	needDocker(t)
+	dir := writeTree(t, map[string]string{
+		"go.mod":  "module example.test/cli\n\ngo 1.24\n\ngodebug tlsmlkem=0\n",
+		"main.go": "package main\n\nimport \"net/http\"\n\nfunc main() {\n\tresp, err := http.Get(\"https://example.com/\")\n\tif err == nil {\n\t\tresp.Body.Close()\n\t}\n}\n",
+	})
+	ep := endpoint(t, dir, "go.mod", nil)
+	if ep.Direction != finding.Outbound {
+		t.Fatalf("direction %s", ep.Direction)
+	}
+	st, _ := stack.Get("go")
+	rigs, err := st.(stack.Rigger).Rig(repo.Open(dir), ep)
+	if err != nil || rigs[0].Client == nil || !strings.Contains(rigs[0].Notes[0], "library defaults") || !strings.Contains(rigs[0].Notes[0], "tlsmlkem=0") {
+		t.Fatalf("rig %v: %+v", err, rigs)
+	}
+	out := run(t, dir, ep)
+	if out.Status != fix.Blocked || !out.Finding.Confirmed || out.Finding.Code != finding.PQDisabled {
+		t.Fatalf("%s %s confirmed=%v: %s", out.Status, out.Finding.Code, out.Finding.Confirmed, out.Blocker)
+	}
+	if c1, _ := out.Before.Test("C1"); c1.Observed != "X25519" {
+		t.Errorf("baseline C1: %+v", c1)
+	}
+	t.Logf("blocker: %s", out.Blocker)
+	if !strings.Contains(out.Blocker, "CurvePreferences") {
+		t.Errorf("blocker: %s", out.Blocker)
+	}
+}

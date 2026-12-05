@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/pledge-dev/pledge/internal/finding"
+	"github.com/pledge-dev/pledge/internal/harness"
 	"github.com/pledge-dev/pledge/internal/image"
 	"github.com/pledge-dev/pledge/internal/policy"
 	"github.com/pledge-dev/pledge/internal/probe"
@@ -260,6 +261,17 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	target := s
 	switch s.kind {
 	case "godebug":
+		if lr := fc.LastReport; s.ep.Direction == finding.Outbound && fc.Attempt > 1 && lr != nil && harness.IsClientReport(lr) {
+			c1, _ := lr.Test("C1")
+			c5, _ := lr.Test("C5")
+			if c1.Pass && !c5.Pass {
+				return nil, &stack.Blocked{
+					Reason: fmt.Sprintf("Removing GODEBUG %s (%s:%d) brings the hybrid back: with it removed, Go's default client negotiated %s. But it then offers Go's own list, %s, not the %s profile's, %s. That list is set with CurvePreferences in each tls.Config the program dials with; this setting is tied to no single one, so Pledge does not write that code change automatically. Removing the flag alone is still a step towards the profile: it was set on purpose, usually as a workaround for a peer that mishandles large ClientHello messages.",
+						s.gd, s.gd.file, s.gd.line, c1.Observed, c5.Observed, kx.Profile, c5.Expected),
+					Tried: []string{"removed the GODEBUG setting and ran Go's default client against the client suite"},
+				}
+			}
+		}
 		if err := removeFlags([]godebugSetting{s.gd}); err != nil {
 			return nil, err
 		}
