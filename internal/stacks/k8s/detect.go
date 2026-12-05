@@ -108,6 +108,9 @@ type site struct {
 	policy      *policyRef
 	proxy       *proxyRef
 	policyState string
+
+	// Envoy Gateway release named in the repository (gateway_version.go)
+	eg *egRef
 }
 
 func isYAML(rel string) bool {
@@ -336,6 +339,7 @@ func scan(r *repo.Repo) []*site {
 	var pols []policyRef
 	var proxies []proxyRef
 	var refs []string
+	var egRefs []egRef
 	eg := false
 	for _, rel := range r.Files() {
 		if !isYAML(rel) {
@@ -352,6 +356,7 @@ func scan(r *repo.Repo) []*site {
 		backends = append(backends, b...)
 		snippets = append(snippets, sn...)
 		versions = append(versions, v...)
+		egRefs = append(egRefs, scanGatewayVersions(rel, data)...)
 		p, px, rf, e := scanPolicies(rel, data)
 		pols, proxies, refs, eg = append(pols, p...), append(proxies, px...), append(refs, rf...), eg || e
 	}
@@ -404,6 +409,7 @@ func scan(r *repo.Repo) []*site {
 	}
 	sites = append(sites, backends...)
 	sites = append(sites, policySites(pols, proxies, refs, eg)...)
+	attachGateway(sites, egRefs)
 	sort.SliceStable(sites, func(i, j int) bool {
 		if sites[i].rel != sites[j].rel {
 			return sites[i].rel < sites[j].rel

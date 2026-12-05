@@ -95,6 +95,9 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	where := "`" + s.rel + "`"
 
 	if s.kind == KindClientTLS || s.kind == KindBackendTLS || s.kind == KindPolicyBackend {
+		if bl := s.gatewayBlocked(); bl != nil {
+			return nil, bl
+		}
 		want := envoy.Curves(kx)
 		if strings.Contains(fc.LastLog, "Failed to initialize ECDH curves") {
 			return nil, &stack.Blocked{Reason: fmt.Sprintf("Envoy refuses to start with ecdh_curves %s: it does not recognise every group the %s profile requires.", strings.Join(want, ", "), kx.Profile)}

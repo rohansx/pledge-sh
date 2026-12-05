@@ -84,11 +84,9 @@ func (Stack) Rig(r *repo.Repo, ep finding.Endpoint) ([]*stack.Rig, error) {
 				params[key] = v
 			}
 		}
-		rig, err := envoy.ExtractRig(img, params, fmt.Sprintf("extract: tested the policy's ecdhCurves and TLS versions as Envoy tls_params in a minimal listener on stock %s; Envoy Gateway itself was not started, and the Envoy build it deploys may differ.", img))
-		if err != nil {
-			return nil, err
-		}
-		return []*stack.Rig{rig}, nil
+		return s.gatewayRigs(ep, img, func(img string, note func(string) string) (*stack.Rig, error) {
+			return envoy.ExtractRig(img, params, note(fmt.Sprintf("extract: tested the policy's ecdhCurves and TLS versions as Envoy tls_params in a minimal listener on stock %s; Envoy Gateway itself was not started, and the Envoy build it deploys may differ.", img)))
+		})
 	}
 
 	img := nginx.DefaultImage
@@ -209,10 +207,7 @@ func (s *site) gatewayBackendRig(ep finding.Endpoint) ([]*stack.Rig, error) {
 	if len(carried) > 0 {
 		what = strings.Join(carried, ", ")
 	}
-	note := fmt.Sprintf("extract: tested the backend TLS settings of %s (%s) as the upstream TLS context of one cluster in a minimal bootstrap on stock %s, carrying %s, with Envoy Gateway's defaults (TLS 1.2 to 1.3) where a version is not written. Envoy Gateway itself was not started, and the Envoy build it deploys may differ. The backend's address, client certificate and validation were replaced by the test servers and trust in their throwaway CA.", s.ep.Name, s.rel, img, what)
-	rig, err := envoy.UpstreamClientRig(img, "pledge_backend", common, note)
-	if err != nil {
-		return nil, err
-	}
-	return []*stack.Rig{rig}, nil
+	return s.gatewayRigs(ep, img, func(img string, note func(string) string) (*stack.Rig, error) {
+		return envoy.UpstreamClientRig(img, "pledge_backend", common, note(fmt.Sprintf("extract: tested the backend TLS settings of %s (%s) as the upstream TLS context of one cluster in a minimal bootstrap on stock %s, carrying %s, with Envoy Gateway's defaults (TLS 1.2 to 1.3) where a version is not written. Envoy Gateway itself was not started, and the Envoy build it deploys may differ. The backend's address, client certificate and validation were replaced by the test servers and trust in their throwaway CA.", s.ep.Name, s.rel, img, what)))
+	})
 }
