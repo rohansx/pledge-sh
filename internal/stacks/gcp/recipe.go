@@ -107,6 +107,17 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		}
 		ch.Steps = append(ch.Steps, step)
 	case s.tf != nil:
+		if pin := readPin(r, s.rel); pin.constraint != "" {
+			if yes, ok := admits(pin.constraint, TFProviderWithPQ); ok && !yes {
+				reason := fmt.Sprintf("This module pins the hashicorp/google provider to `%s` (%s:%d), and `%s` exists only from provider %s on: terraform validate (Terraform 1.14, run on 5 December 2026) rejects the argument with provider 7.33.0 and accepts it with 7.34.0, so adding it here would stop the module from planning.",
+					pin.constraint, pin.file, pin.line, PQField, TFProviderWithPQ)
+				if pin.locked != "" {
+					reason += fmt.Sprintf(" The lock file `%s` holds %s.", pin.lockFile, pin.locked)
+				}
+				reason += fmt.Sprintf(" Moving the provider is an upgrade with breaking changes of its own, which Pledge does not make; once the pin allows %s, the change is the one line `%s = \"%s\"` in %s.", TFProviderWithPQ, PQField, Enabled, s.ep.Name)
+				return nil, &stack.Blocked{Reason: reason, Tried: []string{"read the module's required_providers and lock file", "ran terraform validate on the argument with providers 7.33.0 and 7.34.0"}}
+			}
+		}
 		file = s.rel
 		out = tfhcl.InsertAttr(s.tfData, s.tf, PQField, Enabled, "min_tls_version", "profile", "name")
 		ch.Steps = append(ch.Steps, fmt.Sprintf("Added `%s = \"%s\"` to `%s` in `%s`. The policy did not set it, so Google's default applied.", PQField, Enabled, s.ep.Name, s.rel))
@@ -136,10 +147,33 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	}
 	switch s.ep.Attrs["format"] {
 	case "terraform":
-		ch.Notes = append(ch.Notes, fmt.Sprintf("`%s` needs version %s or later of the hashicorp/google provider; an older provider rejects the argument. Pledge did not check the provider version this module pins.", PQField, TFProviderWithPQ))
+		ch.Notes = append(ch.Notes, providerNote(readPin(r, file)))
 	case "gcloud":
 		ch.Notes = append(ch.Notes, "The script creates or updates the policy when someone runs it; changing the script changes no load balancer by itself. An old Google Cloud SDK rejects the flag (it is present in 570.0.0).")
 	}
 	// Nobody is listed as affected: classical clients keep connecting.
 	return ch, nil
+}
+
+// providerNote says what the module's provider pin means for the change.
+func providerNote(pin providerPin) string {
+	need := fmt.Sprintf("`%s` needs version %s or later of the hashicorp/google provider (measured: terraform validate rejects it with 7.33.0 and accepts it with 7.34.0).", PQField, TFProviderWithPQ)
+	var b strings.Builder
+	b.WriteString(need)
+	switch yes, ok := admits(pin.constraint, TFProviderWithPQ); {
+	case pin.constraint == "":
+		b.WriteString(" This module's own files pin no hashicorp/google version; the root module that calls it decides, and was not checked.")
+	case !ok:
+		fmt.Fprintf(&b, " This module pins `%s` (%s:%d), which Pledge could not read.", pin.constraint, pin.file, pin.line)
+	case yes:
+		fmt.Fprintf(&b, " This module pins `%s` (%s:%d), which allows it.", pin.constraint, pin.file, pin.line)
+	}
+	if pin.locked != "" {
+		if lv, _, ok := parseVersion(pin.locked); ok {
+			if min, _, _ := parseVersion(TFProviderWithPQ); lv.cmp(min) < 0 {
+				fmt.Fprintf(&b, " The lock file `%s` holds %s, older than that: run `terraform init -upgrade` so it moves before this is applied.", pin.lockFile, pin.locked)
+			}
+		}
+	}
+	return b.String()
 }

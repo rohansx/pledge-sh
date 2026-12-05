@@ -191,7 +191,24 @@ func TestDetectAndFixPiDelivery(t *testing.T) {
 	if read(t, dir, "main.tf") != before {
 		t.Fatal("a refused fix changed the file")
 	}
-	// The staging endpoint negotiated X25519: the documented switch is set.
+	// The staging endpoint negotiated X25519, but the module pins google
+	// ~> 4.47.0, which has no post_quantum_key_exchange argument: blocked.
+	if _, err := (Stack{}).Fix(r, e, aligned, stack.FixContext{Baseline: baseline(false, "X25519")}); !errors.As(err, &bl) ||
+		!strings.Contains(bl.Reason, "~> 4.47.0") || !strings.Contains(bl.Reason, "7.34.0") {
+		t.Fatalf("pinned provider: %v", err)
+	}
+	if read(t, dir, "main.tf") != before {
+		t.Fatal("a blocked fix changed the file")
+	}
+	// With the pin raised, the documented switch is set.
+	raised := strings.Replace(before, `version = "~> 4.47.0"`, `version = ">= 7.34.0"`, 1)
+	if raised == before {
+		t.Fatal("pin not found")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(raised), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before = raised
 	ch, err := (Stack{}).Fix(r, e, aligned, stack.FixContext{Baseline: baseline(false, "X25519")})
 	if err != nil {
 		t.Fatal(err)

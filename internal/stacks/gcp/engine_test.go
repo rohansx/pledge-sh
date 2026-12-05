@@ -3,6 +3,8 @@ package gcp
 import (
 	"context"
 	"crypto/tls"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -76,6 +78,20 @@ func TestEngineProposesAgainstStaging(t *testing.T) {
 	needDocker(t)
 	addr := testutil.HTTPSServer(t, []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}, tls.VersionTLS12, tls.VersionTLS13)
 	dir := realrepo.Checkout(t, realrepo.PiDelivery)
+	// The repository pins google ~> 4.47.0, which lacks the argument; raise
+	// the pin so the edit path runs (the pinned case is TestProviderPinBlocksTheEdit).
+	tf := filepath.Join(dir, "main.tf")
+	src, err := os.ReadFile(tf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raised := strings.Replace(string(src), `version = "~> 4.47.0"`, `version = ">= 7.34.0"`, 1)
+	if raised == string(src) {
+		t.Fatal("pin not found")
+	}
+	if err := os.WriteFile(tf, []byte(raised), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out := engine(t, dir, named(t, dir, "google_compute_ssl_policy.ssl_policy"), stagingPolicy(t, "main.tf", addr))
 	if out.Status != fix.Proposed {
 		t.Fatalf("status %s: %s", out.Status, out.Blocker)
