@@ -296,3 +296,48 @@ func TestLexerSkipsCommentsAndStrings(t *testing.T) {
 		t.Fatalf("%+v", py)
 	}
 }
+
+// A constant in a module that imports no JWT library, read by one that
+// does: PyGithub's Consts.DEFAULT_JWT_ALGORITHM, used in Auth.py.
+func TestDetectPythonCrossFileConstant(t *testing.T) {
+	_, eps := detectPin(t, realrepo.PyGithub)
+	var got []string
+	for _, r := range rows(eps) {
+		if strings.HasPrefix(r, "github/Consts.py:") {
+			got = append(got, r)
+		}
+	}
+	same(t, got, []string{"github/Consts.py:192 RS256 python/PyJWT constant ? | AUTH-JWT-CLASSICAL blocked"})
+	for _, e := range eps {
+		if e.File == "github/Consts.py" && !strings.Contains(e.Attrs["detail"], "github/Auth.py:240") {
+			t.Errorf("detail: %q", e.Attrs["detail"])
+		}
+	}
+}
+
+// Django settings read as settings.NAME by an Authlib module.
+func TestDetectDjangoSettingsConstant(t *testing.T) {
+	_, eps := detectPin(t, realrepo.Vas3kClub)
+	var got []string
+	for _, r := range rows(eps) {
+		if strings.HasPrefix(r, "club/settings.py:") {
+			got = append(got, r)
+		}
+	}
+	same(t, got, []string{"club/settings.py:270 RS256 python/Authlib constant ? | AUTH-JWT-CLASSICAL blocked"})
+}
+
+// A constant nobody reads from a JWT module, and one only a test reads, are
+// not sites.
+func TestCrossFileNeedsAReader(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/consts.py":    "JWT_ALGORITHM = \"ES256\"\nOTHER_ALG = \"RS512\"\n",
+		"app/unrelated.py": "from app.consts import OTHER_ALG\nprint(OTHER_ALG)\n",
+		"app/tokens.py":    "import jwt\nfrom app.consts import JWT_ALGORITHM\n\ndef issue(p, k):\n    return jwt.encode(p, k, algorithm=JWT_ALGORITHM)\n",
+	})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, rows(eps), []string{"app/consts.py:1 ES256 python/PyJWT constant P-256 | AUTH-JWT-CLASSICAL blocked"})
+}

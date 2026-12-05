@@ -24,5 +24,7 @@ var (
 	APNS2Go        = Pin{"sideshow/apns2", "65966ee917060789a2a4ccf5d695c424d4b59e29"}                        // golang-jwt, ES256
 	GHInstallation = Pin{"bradleyfalzon/ghinstallation", "c8d44a371b850463d299cfd87e5c07d5e6d1c467"}          // golang-jwt, RS256
 	AppStorePython = Pin{"apple/app-store-server-library-python", "e5ffded5c978668fdc1a0bba1c747c7a8017fd80"} // PyJWT, ES256
+	PyGithub       = Pin{"PyGithub/PyGithub", "30aacf6c43b44513305d1d569493b926c8ab18f4"}                     // RS256 constant in Consts.py, read by Auth.py (PyJWT)
+	Vas3kClub      = Pin{"vas3k/vas3k.club", "ec3887e6e9b1b6f9fa5bd5a7dafe736f0fb5f4e7"}                      // RS256 in Django settings, read by an Authlib module
 	PyAPNs2        = Pin{"Pr0Ger/PyAPNs2", "aac4bd3494670b8090774cb051798cfac5e0ed6a"}                        // PyJWT, ES256 through a constant
 )

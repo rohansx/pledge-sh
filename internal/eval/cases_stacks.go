@@ -105,5 +105,11 @@ func init() {
 		Case{ID: "jwt-pyapns2-credentials-py", Stack: "jwt", Pin: pin(realrepo.PyAPNs2), File: "apns2/credentials.py", Line: 13,
 			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
 			Why: "The ES256 constant and the jwt.encode call that reads it live in apns2/credentials.py, source code that the secret-path filter used to refuse. Read now; reported, never changed."},
+		Case{ID: "jwt-pygithub-cross-file-constant", Stack: "jwt", Pin: pin(realrepo.PyGithub), File: "github/Consts.py", Line: 192,
+			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
+			Why: "DEFAULT_JWT_ALGORITHM = \"RS256\" in a module that imports no JWT library, read as Consts.DEFAULT_JWT_ALGORITHM by github/Auth.py, which imports PyJWT. Reported at the definition, never changed."},
+		Case{ID: "jwt-vas3k-django-settings", Stack: "jwt", Pin: pin(realrepo.Vas3kClub), File: "club/settings.py", Line: 270,
+			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
+			Why: "OPENID_JWT_ALGORITHM = \"RS256\" in Django settings, read as settings.OPENID_JWT_ALGORITHM by the Authlib OpenID provider. Reported, never changed."},
 	)
 }

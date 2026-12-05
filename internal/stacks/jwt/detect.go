@@ -45,6 +45,7 @@ type hit struct {
 	line                               int
 	key                                string // known key type, from key material
 	note                               string
+	reader                             string // file:line of the JWT module that reads a constant defined elsewhere
 }
 
 // testPathRE matches test code and fixtures. Tokens signed there are not
@@ -158,6 +159,19 @@ func scanNode(data []byte) []hit {
 
 func scanPython(data []byte) []hit {
 	toks := lex(data, stylePy)
+	lib := pyLibrary(toks)
+	if lib == "" {
+		return nil
+	}
+	hits := settings(toks, "=", []string{"algorithm"}, []string{"algorithms"}, "=")
+	for i := range hits {
+		hits[i].language, hits[i].library = "python", lib
+	}
+	return hits
+}
+
+// pyLibrary names the JWT library a Python module imports, if any.
+func pyLibrary(toks []token) string {
 	lib := ""
 	for i := 0; i+1 < len(toks) && lib == ""; i++ {
 		if toks[i].kind != tIdent || (toks[i].text != "import" && toks[i].text != "from") || toks[i+1].kind != tIdent {
@@ -174,14 +188,97 @@ func scanPython(data []byte) []hit {
 			lib = "Authlib"
 		}
 	}
-	if lib == "" {
+	return lib
+}
+
+// pyCrossFile finds algorithm constants defined in Python modules that
+// import no JWT library, and read by name (NAME, or mod.NAME) in a module
+// that does: Consts.DEFAULT_JWT_ALGORITHM, settings.JWT_ALGORITHM. The site
+// is the definition, which is where the algorithm is decided; each one is
+// reported with the first place a JWT module reads it. Every definition of a
+// name that is read is reported, since which one is imported is not traced.
+func pyCrossFile(src map[string][]byte) map[string][]hit {
+	files := map[string][]token{}
+	unindented := map[string]map[int]bool{}
+	for rel, data := range src {
+		files[rel] = lex(data, stylePy)
+		u := map[int]bool{}
+		for i, l := range strings.Split(string(data), "\n") {
+			u[i+1] = l != "" && l[0] != ' ' && l[0] != '\t'
+		}
+		unindented[rel] = u
+	}
+	type def struct {
+		rel string
+		h   hit
+	}
+	defs := map[string][]def{}
+	var names []string
+	for rel, toks := range files {
+		if pyLibrary(toks) != "" {
+			continue
+		}
+		for _, h := range settings(toks, "=", nil, nil, "=") {
+			if h.role != "constant" || !unindented[rel][h.line] {
+				continue
+			}
+			name := strings.TrimPrefix(h.note, "constant ")
+			if len(defs[name]) == 0 {
+				names = append(names, name)
+			}
+			defs[name] = append(defs[name], def{rel, h})
+		}
+	}
+	if len(defs) == 0 {
 		return nil
 	}
-	hits := settings(toks, "=", []string{"algorithm"}, []string{"algorithms"}, "=")
-	for i := range hits {
-		hits[i].language, hits[i].library = "python", lib
+	readers := make([]string, 0, len(files))
+	for rel := range files {
+		readers = append(readers, rel)
 	}
-	return hits
+	sort.Strings(readers)
+	out := map[string][]hit{}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, rel := range readers {
+			toks := files[rel]
+			lib := pyLibrary(toks)
+			if lib == "" {
+				continue
+			}
+			line := 0
+			for i, t := range toks {
+				if t.kind != tIdent || t.text != name || inImport(toks, i) {
+					continue
+				}
+				if i+1 < len(toks) && is(toks[i+1], tPunct, "=") && (i+2 >= len(toks) || !is(toks[i+2], tPunct, "=")) {
+					continue // an assignment in this module, not a read
+				}
+				line = t.line
+				break
+			}
+			if line == 0 {
+				continue
+			}
+			for _, d := range defs[name] {
+				h := d.h
+				h.language, h.library, h.reader = "python", lib, fmt.Sprintf("%s:%d", rel, line)
+				out[d.rel] = append(out[d.rel], h)
+			}
+			break
+		}
+	}
+	return out
+}
+
+// inImport reports whether toks[i] is part of an import statement.
+func inImport(toks []token, i int) bool {
+	for j := i - 1; j >= 0 && toks[j].line == toks[i].line; j-- {
+		if toks[j].kind == tIdent && (toks[j].text == "import" || toks[j].text == "from") {
+			return true
+		}
+	}
+	return false
 }
 
 func scanGo(data []byte) []hit {
@@ -386,6 +483,9 @@ func scanFile(rel string, data []byte) []hit {
 // symmetric ones (HS256 and the like), which the advisory does not affect
 // and which are recorded without being flagged.
 func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
+	var rels []string
+	perFile := map[string][]hit{}
+	py := map[string][]byte{}
 	for _, rel := range r.Files() {
 		if testPathRE.MatchString(rel) {
 			continue
@@ -399,7 +499,17 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 		if err != nil {
 			continue
 		}
-		hits := scanFile(rel, data)
+		rels = append(rels, rel)
+		perFile[rel] = scanFile(rel, data)
+		if strings.EqualFold(path.Ext(rel), ".py") {
+			py[rel] = data
+		}
+	}
+	for rel, hs := range pyCrossFile(py) {
+		perFile[rel] = append(perFile[rel], hs...)
+	}
+	for _, rel := range rels {
+		hits := perFile[rel]
 		sort.SliceStable(hits, func(i, j int) bool { return hits[i].line < hits[j].line })
 		// A constant and the call that reads it are one decision; so are
 		// two mentions of the same algorithm on one line.
@@ -422,6 +532,9 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 			}
 			if h.note != "" {
 				ep.Attrs["detail"] = h.note
+			}
+			if h.reader != "" {
+				ep.Attrs["detail"] = h.note + ", defined here and read by the " + h.library + " code in " + h.reader
 			}
 			switch {
 			case h.key != "":
