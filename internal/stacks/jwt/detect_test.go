@@ -478,3 +478,57 @@ func TestDetectGoSigningMethodSources(t *testing.T) {
 		"config/config.go:12 RS512 go/golang-jwt default ? | AUTH-JWT-CLASSICAL blocked",
 	})
 }
+
+// jjwt's SignatureAlgorithm.forName("RS256") names the algorithm as a string.
+func TestDetectJavaForNameLiteral(t *testing.T) {
+	_, eps := detectPin(t, realrepo.Domeos)
+	same(t, rows(eps), []string{"src/main/java/org/domeos/framework/api/service/token/impl/TokenServiceImpl.java:249 RS256 java/jjwt sign ? | AUTH-JWT-CLASSICAL blocked"})
+}
+
+// qiwen-file signs with SignatureAlgorithm.forName(jwtProperties.getHeader().getAlg()),
+// bound from jwt.header.alg = HS256 in application.properties: a symmetric
+// site, recorded out of scope and traced to the reader.
+func TestJavaPropertyTracedToReader(t *testing.T) {
+	dir := realrepo.Checkout(t, realrepo.QiwenFile)
+	in, out := Inventory(repo.Open(dir))
+	if len(in) != 0 {
+		t.Fatalf("in scope: %v", rows(in))
+	}
+	var got []finding.Endpoint
+	for _, e := range out {
+		if e.File == "src/main/resources/config/application.properties" {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 1 || got[0].Line != 120 || got[0].Attrs[authreport.AttrAlg] != "HS256" ||
+		!strings.Contains(got[0].Attrs["detail"], "src/main/java/com/qiwenshare/file/component/JwtComp.java:55") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// The Java shapes: a field initializer read through its getter, a constant
+// read by name, a nested YAML property read through a getter chain, and
+// nimbus JWSAlgorithm.parse. A field nobody passes to forName or parse is
+// not a site.
+func TestDetectJavaAlgorithmSources(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"src/main/java/app/JwtConfig.java":   "package app;\n\npublic class JwtConfig {\n    private String alg = \"ES256\";\n    private String otherAlg = \"RS512\";\n    public String getAlg() { return alg; }\n}\n",
+		"src/main/java/app/Consts.java":      "package app;\n\npublic final class Consts {\n    public static final String JWT_ALG = \"RS384\";\n}\n",
+		"src/main/resources/application.yml": "server:\n  port: 8080\njwt:\n  header:\n    alg: ES384\n",
+		"src/main/java/app/Tokens.java": "package app;\n\nimport io.jsonwebtoken.Jwts;\nimport io.jsonwebtoken.SignatureAlgorithm;\nimport com.nimbusds.jose.JWSAlgorithm;\n\nclass Tokens {\n" +
+			"    String a(JwtConfig c, java.security.Key k) { return Jwts.builder().signWith(SignatureAlgorithm.forName(c.getAlg()), k).compact(); }\n" +
+			"    JWSAlgorithm b() { return JWSAlgorithm.parse(Consts.JWT_ALG); }\n" +
+			"    String c(Props p, java.security.Key k) { return Jwts.builder().signWith(SignatureAlgorithm.forName(p.getHeader().getAlg()), k).compact(); }\n" +
+			"    JWSAlgorithm d() { return JWSAlgorithm.parse(\"PS256\"); }\n}\n",
+	})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, rows(eps), []string{
+		"src/main/java/app/Consts.java:4 RS384 java/nimbus-jose-jwt constant ? | AUTH-JWT-CLASSICAL blocked",
+		"src/main/java/app/JwtConfig.java:4 ES256 java/jjwt constant P-256 | AUTH-JWT-CLASSICAL blocked",
+		"src/main/java/app/Tokens.java:11 PS256 java/nimbus-jose-jwt sign ? | AUTH-JWT-CLASSICAL blocked",
+		"src/main/resources/application.yml:5 ES384 java/jjwt config P-384 | AUTH-STOPGAP recorded",
+	})
+}

@@ -28,6 +28,8 @@ var (
 	Vas3kClub         = Pin{"vas3k/vas3k.club", "ec3887e6e9b1b6f9fa5bd5a7dafe736f0fb5f4e7"}                      // RS256 in Django settings, read by an Authlib module
 	WebThingsGateway  = Pin{"WebThingsIO/gateway", "cec41bc3fc9b3549aa1c9d7ada91d373d93290ef"}                   // ES256 constant in ec-crypto.ts, read by models/jsonwebtoken.ts
 	DellOmnia         = Pin{"dell/omnia", "1f359bfa9a02d0a05c690f153925700422683f26"}                            // RS256 as a dataclass field and an os.getenv default (PyJWT)
+	Domeos            = Pin{"domeos/server", "d77518106edfbe925807abf940b03631c18fe3e1"}                         // jjwt: SignatureAlgorithm.forName("RS256")
+	QiwenFile         = Pin{"qiwenshare/qiwen-file", "f15c0a35241838fb3b8ea435fc415b4ed255a6b9"}                 // jjwt: forName(jwtProperties.getHeader().getAlg()), jwt.header.alg = HS256 in application.properties
 	Shoreline         = Pin{"tidepool-org/shoreline", "a8ed04ed4fbd5530311bd7eab136910d3f7f492d"}                // Go: current.Algorithm = "RS256", read by jwt.GetSigningMethod(config.Algorithm) in another package
 	HasuraBackendPlus = Pin{"nhost/hasura-backend-plus", "2713d00ddf8480d2ff66cb83f22af8170b142edd"}             // process.env.JWT_ALGORITHM || 'RS256' in a getter, read by a jose module
 	PyAPNs2           = Pin{"Pr0Ger/PyAPNs2", "aac4bd3494670b8090774cb051798cfac5e0ed6a"}                        // PyJWT, ES256 through a constant

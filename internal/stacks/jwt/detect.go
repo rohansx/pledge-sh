@@ -519,18 +519,8 @@ func scanGo(data []byte) []hit {
 
 func scanJava(data []byte) []hit {
 	toks := lex(data, styleJava)
-	src := code(toks)
-	lib := ""
-	switch {
-	case strings.Contains(src, "io.jsonwebtoken"):
-		lib = "jjwt"
-	case strings.Contains(src, "com.nimbusds"):
-		lib = "nimbus-jose-jwt"
-	case strings.Contains(src, "org.springframework.security"):
-		lib = "spring-security"
-	case strings.Contains(src, "com.auth0.jwt"):
-		lib = "java-jwt"
-	default:
+	lib := javaLibrary(toks)
+	if lib == "" {
 		return nil
 	}
 	var out []hit
@@ -549,6 +539,247 @@ func scanJava(data []byte) []hit {
 		}
 		if algs[alg] {
 			out = append(out, hit{language: "java", library: lib, role: "sign", alg: alg, line: t.line})
+		}
+	}
+	// SignatureAlgorithm.forName("RS256"), JWSAlgorithm.parse("ES256").
+	for _, r := range javaReaders(toks) {
+		if r.literal != "" && algs[r.literal] {
+			out = append(out, hit{language: "java", library: r.lib, role: "sign", alg: r.literal, line: r.line})
+		}
+	}
+	return out
+}
+
+// javaLibrary is the Java JWT library a source file imports, or "".
+func javaLibrary(toks []token) string {
+	src := code(toks)
+	switch {
+	case strings.Contains(src, "io.jsonwebtoken"):
+		return "jjwt"
+	case strings.Contains(src, "com.nimbusds"):
+		return "nimbus-jose-jwt"
+	case strings.Contains(src, "org.springframework.security"):
+		return "spring-security"
+	case strings.Contains(src, "com.auth0.jwt"):
+		return "java-jwt"
+	}
+	return ""
+}
+
+// javaReader is a call that turns a string into an algorithm: jjwt's
+// SignatureAlgorithm.forName(x) or nimbus's JWSAlgorithm.parse(x). Its
+// argument is a string literal, or read from a name: the getters in it
+// (p.getHeader().getAlg() is header, alg) and the last name.
+type javaReader struct {
+	lib, literal string
+	getters      []string
+	last         string
+	line         int
+}
+
+func javaReaders(toks []token) (out []javaReader) {
+	for i := 2; i+1 < len(toks); i++ {
+		t := toks[i]
+		lib := ""
+		switch {
+		case t.text == "forName" && toks[i-2].text == "SignatureAlgorithm":
+			lib = "jjwt"
+		case t.text == "parse" && toks[i-2].text == "JWSAlgorithm":
+			lib = "nimbus-jose-jwt"
+		}
+		if lib == "" || t.kind != tIdent || !is(toks[i-1], tPunct, ".") || !is(toks[i+1], tPunct, "(") {
+			continue
+		}
+		r := javaReader{lib: lib, line: t.line}
+		depth := 0
+		var inner []token
+		for j := i + 1; j < len(toks); j++ {
+			if is(toks[j], tPunct, "(") {
+				depth++
+			} else if is(toks[j], tPunct, ")") {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+			inner = append(inner, toks[j])
+		}
+		inner = inner[1:]
+		if len(inner) == 1 && inner[0].kind == tString {
+			r.literal = inner[0].text
+			out = append(out, r)
+			continue
+		}
+		for j, x := range inner {
+			if x.kind != tIdent {
+				continue
+			}
+			call := j+1 < len(inner) && is(inner[j+1], tPunct, "(")
+			switch {
+			case call && len(x.text) > 3 && strings.HasPrefix(x.text, "get"):
+				name := strings.ToLower(x.text[3:4]) + x.text[4:]
+				r.getters = append(r.getters, name)
+				r.last = name
+			case !call:
+				r.last = x.text
+			}
+		}
+		if r.last != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// propKey normalises a Spring property key for relaxed binding:
+// signing-algorithm, signing_algorithm and signingAlgorithm are one key.
+func propKey(s string) string {
+	return strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(s))
+}
+
+var (
+	propLineRE = regexp.MustCompile(`^\s*([A-Za-z0-9_.\-]+)\s*[=:]\s*(.*?)\s*$`)
+	yamlLineRE = regexp.MustCompile(`^(\s*)([A-Za-z0-9_.\-]+)\s*:\s*(.*?)\s*$`)
+)
+
+// flatProps lists the keys of a .properties or Spring YAML file with their
+// values and lines: jwt.header.alg = HS256.
+func flatProps(rel string, data []byte) (out []struct {
+	key, value string
+	line       int
+}) {
+	type level struct {
+		indent int
+		key    string
+	}
+	var stack []level
+	yml := !strings.HasSuffix(rel, ".properties")
+	for i, line := range strings.Split(string(data), "\n") {
+		if yml {
+			line = yamlComment.ReplaceAllString(line, "")
+			m := yamlLineRE.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			for len(stack) > 0 && stack[len(stack)-1].indent >= len(m[1]) {
+				stack = stack[:len(stack)-1]
+			}
+			key := m[2]
+			if len(stack) > 0 {
+				key = stack[len(stack)-1].key + "." + key
+			}
+			if m[3] == "" {
+				stack = append(stack, level{len(m[1]), key})
+				continue
+			}
+			out = append(out, struct {
+				key, value string
+				line       int
+			}{key, strings.Trim(m[3], `"'`), i + 1})
+			continue
+		}
+		if t := strings.TrimSpace(line); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "!") {
+			continue
+		}
+		if m := propLineRE.FindStringSubmatch(line); m != nil {
+			out = append(out, struct {
+				key, value string
+				line       int
+			}{m[1], strings.Trim(m[2], `"'`), i + 1})
+		}
+	}
+	return out
+}
+
+// isSpringConfig reports whether a file is read as Spring configuration:
+// any .properties file, and application or bootstrap YAML.
+func isSpringConfig(rel string) bool {
+	b := strings.ToLower(path.Base(rel))
+	if strings.HasSuffix(b, ".properties") {
+		return true
+	}
+	return (strings.HasPrefix(b, "application") || strings.HasPrefix(b, "bootstrap")) && (strings.HasSuffix(b, ".yml") || strings.HasSuffix(b, ".yaml"))
+}
+
+// javaCross traces SignatureAlgorithm.forName(x) and JWSAlgorithm.parse(x)
+// back to where x is decided: a field or constant with the name x ends in,
+// given an algorithm string (private String alg = "ES256" read through
+// getAlg(), Consts.JWT_ALG), or a Spring property whose key ends in the
+// getter chain (getHeader().getAlg() and jwt.header.alg). A single getter
+// matches a property only under a key that mentions jwt. Every definition
+// of a name that is read is reported.
+func javaCross(java, props map[string][]byte) map[string][]hit {
+	type at struct {
+		r   javaReader
+		pos string
+	}
+	var readers []at
+	rels := make([]string, 0, len(java))
+	files := map[string][]token{}
+	for rel, data := range java {
+		files[rel] = lex(data, styleJava)
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
+		if javaLibrary(files[rel]) == "" {
+			continue
+		}
+		for _, r := range javaReaders(files[rel]) {
+			if r.literal == "" {
+				readers = append(readers, at{r, fmt.Sprintf("%s:%d", rel, r.line)})
+			}
+		}
+	}
+	if len(readers) == 0 {
+		return nil
+	}
+	out := map[string][]hit{}
+	for _, rel := range rels {
+		toks := files[rel]
+		for i := 0; i+2 < len(toks); i++ {
+			t, next, val := toks[i], toks[i+1], toks[i+2]
+			if t.kind != tIdent || !is(next, tPunct, "=") || val.kind != tString || !algs[val.text] ||
+				(i+3 < len(toks) && !is(toks[i+3], tPunct, ";") && !is(toks[i+3], tPunct, ",")) {
+				continue
+			}
+			for _, a := range readers {
+				if a.r.last == t.text {
+					out[rel] = append(out[rel], hit{language: "java", library: a.r.lib, role: "constant", alg: val.text, line: val.line,
+						note: "constant " + t.text, reader: a.pos})
+					break
+				}
+			}
+		}
+	}
+	prels := make([]string, 0, len(props))
+	for rel := range props {
+		prels = append(prels, rel)
+	}
+	sort.Strings(prels)
+	for _, rel := range prels {
+		for _, kv := range flatProps(rel, props[rel]) {
+			if !algs[kv.value] {
+				continue
+			}
+			segs := strings.Split(propKey(kv.key), ".")
+			for _, a := range readers {
+				g := a.r.getters
+				if len(g) == 0 || len(g) > len(segs) || (len(g) == 1 && !strings.Contains(propKey(kv.key), "jwt")) {
+					continue
+				}
+				match := true
+				for k := range g {
+					if propKey(g[len(g)-1-k]) != segs[len(segs)-1-k] {
+						match = false
+						break
+					}
+				}
+				if match {
+					out[rel] = append(out[rel], hit{language: "java", library: a.r.lib, role: "config", alg: kv.value, line: kv.line,
+						note: "property " + kv.key, reader: a.pos})
+					break
+				}
+			}
 		}
 	}
 	return out
@@ -688,6 +919,7 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 	var rels []string
 	perFile := map[string][]hit{}
 	py, node, gosrc := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
+	javaSrc, props := map[string][]byte{}, map[string][]byte{}
 	for _, rel := range r.Files() {
 		if testPathRE.MatchString(rel) {
 			continue
@@ -704,6 +936,12 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 		rels = append(rels, rel)
 		perFile[rel] = scanFile(rel, data)
 		switch strings.ToLower(path.Ext(rel)) {
+		case ".java":
+			javaSrc[rel] = data
+		case ".properties", ".yml", ".yaml":
+			if isSpringConfig(rel) {
+				props[rel] = data
+			}
 		case ".go":
 			if !strings.HasPrefix(rel, "vendor/") && !strings.Contains(rel, "/vendor/") {
 				gosrc[rel] = data
@@ -727,9 +965,19 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 	for rel, hs := range goCross(gosrc) {
 		perFile[rel] = append(perFile[rel], hs...)
 	}
+	for rel, hs := range javaCross(javaSrc, props) {
+		perFile[rel] = append(perFile[rel], hs...)
+	}
 	for _, rel := range rels {
 		hits := perFile[rel]
-		sort.SliceStable(hits, func(i, j int) bool { return hits[i].line < hits[j].line })
+		// On one line, a traced hit (it names its reader) is kept over the
+		// same algorithm found without one.
+		sort.SliceStable(hits, func(i, j int) bool {
+			if hits[i].line != hits[j].line {
+				return hits[i].line < hits[j].line
+			}
+			return hits[i].reader != "" && hits[j].reader == ""
+		})
 		// A constant and the call that reads it are one decision; so are
 		// two mentions of the same algorithm on one line.
 		seen := map[string]int{}

@@ -302,7 +302,17 @@ Known misses: files whose names look like secrets (`*-tls-secret.yaml`, `secrets
 - a field or constant with the name the argument's selector ends in, given an algorithm string: `Alg: "ES256"` in a composite literal, `x.Alg = "RS256"`, or `const Alg = "ES384"`.
 - `viper.SetDefault("key", "ALG")` (or `os.Setenv`) for a `GetString("key")` argument.
 
-Only names a GetSigningMethod call reads are followed, and the match is by name, not by package. Measured on tidepool-org/shoreline: `current.Algorithm = "RS256"` in shoreline.go is read by user/token.go. Five other Go repositories that pass configuration to GetSigningMethod gave no sites: livego, cservice-api, trust, go-todo and bill-management. In those, the value comes from a config file, an environment variable or a switch. Not traced in Go: a value set in a YAML or `.env` file, or through `os.Getenv` with a fallback in an `if`. Java constants across files and Java environment defaults are not traced either.
+Only names a GetSigningMethod call reads are followed, and the match is by name, not by package. Measured on tidepool-org/shoreline: `current.Algorithm = "RS256"` in shoreline.go is read by user/token.go. Five other Go repositories that pass configuration to GetSigningMethod gave no sites: livego, cservice-api, trust, go-todo and bill-management. In those, the value comes from a config file, an environment variable or a switch. Not traced in Go: a value set in a YAML or `.env` file, or through `os.Getenv` with a fallback in an `if`. In Java (added 5 December 2026), jjwt's `SignatureAlgorithm.forName("RS256")` and nimbus's `JWSAlgorithm.parse("ES256")` with a string literal are sites. domeos/server's RS256 was missed until then. A non-literal argument is traced to:
+
+- a field or constant with the name it ends in, given an algorithm string. For example, `private String alg = "ES256"` read through `getAlg()`, or `Consts.JWT_ALG`.
+- a Spring property whose key ends in the argument's getter chain, under relaxed binding. For example, `p.getHeader().getAlg()` matches `jwt.header.alg`. A single getter matches only a key that mentions jwt. Any `.properties` file is read, as is `application*`/`bootstrap*` YAML.
+
+When a property line is traced, it carries the Java library and its reader, in place of the plain config hit. Measured on:
+
+- qiwen-file: `jwt.header.alg = HS256`, recorded out of scope.
+- gcpaas/DataRoom: `jwt.alg: HS256`.
+
+Not traced in Java: a value fetched by key from a map (helicalinsight's `signing_algorithm`), `@Value` defaults, and environment variables.
 
 ## The service
 
