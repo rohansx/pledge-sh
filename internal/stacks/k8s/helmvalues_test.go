@@ -201,3 +201,19 @@ func TestEngineBlocksToboshiiPlex(t *testing.T) {
 		}
 	}
 }
+
+// Charts before 4.10.0 map to their controller through the tag table, and the
+// measured builds say which OpenSSL each one runs.
+func TestOldChartControllers(t *testing.T) {
+	for chart, want := range map[string]string{"4.0.15": "1.1.1/1.1.1", "4.2.3": "1.3.0/1.1.1", "4.5.2": "1.6.4/3.0", "v4.8.3": "1.9.4/3.1", "4.0.0": "/", "4.11.8": "1.11.8/3.5"} {
+		c := chartController(chart)
+		if got := c + "/" + controllerBuilds[c].openssl; got != want {
+			t.Errorf("chart %s: %s, want %s", chart, got, want)
+		}
+	}
+	dir := writeTree(t, map[string]string{"k8s/ing.yaml": backendIngresses,
+		"helmfile.yaml": "releases:\n- name: ingress\n  chart: ingress-nginx/ingress-nginx\n  version: 4.5.2\n"})
+	if e := backendEndpoints(t, dir)["pinned"]; e.StackVersion != "1.6.4" || e.LibraryVersion != "3.0" || !e.TLS13 {
+		t.Errorf("%+v", e)
+	}
+}

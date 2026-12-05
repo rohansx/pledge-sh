@@ -81,6 +81,30 @@ type controllerBuild struct {
 // The minor version is what matters here: ML-KEM needs OpenSSL 3.5.
 var controllerBuilds = map[string]controllerBuild{
 	"1.3.0":  {alpine: "3.16.0", nginx: "1.19.10", openssl: "1.1.1"}, // OpenSSL 1.1.1q
+	"1.0.0":  {alpine: "3.13.5", nginx: "1.20.1", openssl: "1.1.1"},  // OpenSSL 1.1.1k, measured 5 December 2026
+	"1.0.1":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.0.2":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.0.3":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.0.4":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.0.5":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.1.0":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.1.1":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.1.2":  {alpine: "3.14.2", nginx: "1.19.9", openssl: "1.1.1"},  // OpenSSL 1.1.1l, measured 5 December 2026
+	"1.1.3":  {alpine: "3.14.4", nginx: "1.19.10", openssl: "1.1.1"}, // OpenSSL 1.1.1n, measured 5 December 2026
+	"1.2.0":  {alpine: "3.14.6", nginx: "1.19.10", openssl: "1.1.1"}, // OpenSSL 1.1.1n, measured 5 December 2026
+	"1.2.1":  {alpine: "3.14.6", nginx: "1.19.10", openssl: "1.1.1"}, // OpenSSL 1.1.1o, measured 5 December 2026
+	"1.3.1":  {alpine: "3.16.2", nginx: "1.19.10", openssl: "1.1.1"}, // OpenSSL 1.1.1q, measured 5 December 2026
+	"1.4.0":  {alpine: "3.16.2", nginx: "1.19.10", openssl: "1.1.1"}, // OpenSSL 1.1.1q, measured 5 December 2026
+	"1.5.1":  {alpine: "3.16.2", nginx: "1.21.6", openssl: "1.1.1"},  // OpenSSL 1.1.1s (nginx built with 1.1.1q), measured 5 December 2026
+	"1.6.3":  {alpine: "3.17.0", nginx: "1.21.6", openssl: "3.0"},    // OpenSSL 3.0.8 (nginx built with 3.0.7), measured 5 December 2026
+	"1.6.4":  {alpine: "3.17.0", nginx: "1.21.6", openssl: "3.0"},    // OpenSSL 3.0.8 (nginx built with 3.0.7), measured 5 December 2026
+	"1.7.0":  {alpine: "3.17.2", nginx: "1.21.6", openssl: "3.0"},    // OpenSSL 3.0.8, measured 5 December 2026
+	"1.7.1":  {alpine: "3.17.2", nginx: "1.21.6", openssl: "3.0"},    // OpenSSL 3.0.8, measured 5 December 2026
+	"1.8.1":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.1, measured 5 December 2026
+	"1.8.2":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.2 (nginx built with 3.1.1), measured 5 December 2026
+	"1.8.5":  {alpine: "3.18.4", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.4 (nginx built with 3.1.3), measured 5 December 2026
+	"1.9.0":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.2 (nginx built with 3.1.1), measured 5 December 2026
+	"1.9.3":  {alpine: "3.18.4", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.3, measured 5 December 2026
 	"1.8.0":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.0
 	"1.8.4":  {alpine: "3.18.4", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.3
 	"1.9.1":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"},    // OpenSSL 3.1.1
@@ -136,8 +160,12 @@ var controllerBuilds = map[string]controllerBuild{
 const firstHybridReleases = "Controller releases v1.11.8, v1.12.4 to v1.12.8 and v1.13.0 onwards (chart 4.11.8, 4.12.4 and 4.13.0 onwards) are built on Alpine 3.22 or 3.23 with OpenSSL 3.5; earlier 1.x releases use OpenSSL 3.3 or older, which has no ML-KEM."
 
 // nginxDefaultProtocols is nginx's default proxy_ssl_protocols.
+// nginx added TLSv1.3 to the default only after 1.21.6 (read in
+// ngx_http_proxy_module.c); the older releases the controller shipped share
+// the 1.21.6 default.
 func nginxDefaultProtocols(nginxVersion string) string {
-	if nginxVersion == "1.21.6" || nginxVersion == "1.19.10" {
+	switch nginxVersion {
+	case "1.19.9", "1.19.10", "1.20.1", "1.21.6":
 		return "TLSv1 TLSv1.1 TLSv1.2"
 	}
 	return "TLSv1 TLSv1.1 TLSv1.2 TLSv1.3"
@@ -146,8 +174,54 @@ func nginxDefaultProtocols(nginxVersion string) string {
 // oldCharts are chart releases before 4.10.0, whose versions do not follow
 // the controller's; each was read from appVersion in
 // charts/ingress-nginx/Chart.yaml at its helm-chart-<version> tag.
-var oldCharts = map[string]string{
-	"4.2.3": "1.3.0", // read 5 December 2026
+var oldCharts = map[string]string{ // read 5 December 2026, every helm-chart-4.0.1 to 4.9.1 tag
+	"4.0.1":  "1.0.0",
+	"4.0.2":  "1.0.1",
+	"4.0.3":  "1.0.2",
+	"4.0.4":  "1.0.3",
+	"4.0.5":  "1.0.3",
+	"4.0.6":  "1.0.4",
+	"4.0.7":  "1.0.5",
+	"4.0.8":  "1.0.5",
+	"4.0.9":  "1.0.5",
+	"4.0.10": "1.1.0",
+	"4.0.11": "1.1.0",
+	"4.0.12": "1.1.0",
+	"4.0.13": "1.1.0",
+	"4.0.15": "1.1.1",
+	"4.0.16": "1.1.1",
+	"4.0.17": "1.1.1",
+	"4.0.18": "1.1.2",
+	"4.0.19": "1.1.3",
+	"4.1.0":  "1.2.0",
+	"4.1.1":  "1.2.0",
+	"4.1.2":  "1.2.0",
+	"4.1.3":  "1.2.1",
+	"4.1.4":  "1.2.1",
+	"4.2.0":  "1.3.0",
+	"4.2.1":  "1.3.0",
+	"4.2.2":  "1.3.0",
+	"4.2.3":  "1.3.0",
+	"4.2.4":  "1.3.1",
+	"4.2.5":  "1.3.1",
+	"4.3.0":  "1.4.0",
+	"4.4.0":  "1.5.1",
+	"4.4.2":  "1.5.1",
+	"4.5.0":  "1.6.3",
+	"4.5.2":  "1.6.4",
+	"4.6.0":  "1.7.0",
+	"4.6.1":  "1.7.1",
+	"4.7.0":  "1.8.0",
+	"4.7.1":  "1.8.1",
+	"4.7.2":  "1.8.2",
+	"4.7.3":  "1.8.4",
+	"4.7.5":  "1.8.5",
+	"4.8.0":  "1.9.0",
+	"4.8.1":  "1.9.1",
+	"4.8.2":  "1.9.3",
+	"4.8.3":  "1.9.4",
+	"4.9.0":  "1.9.5",
+	"4.9.1":  "1.9.6",
 }
 
 var chartVersionRE = regexp.MustCompile(`^v?4\.(\d+)\.(\d+)$`)

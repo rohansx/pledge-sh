@@ -139,8 +139,11 @@ func TestControllerVersionSources(t *testing.T) {
 		{map[string]string{"c.yaml": "spec:\n  source:\n    chart: ingress-nginx\n    targetRevision: 4.11.8\n"}, "3.5"},
 		{map[string]string{"Chart.yaml": "dependencies:\n- name: ingress-nginx\n  version: 4.14.2\n  repository: https://kubernetes.github.io/ingress-nginx\n"}, "3.5"},
 		{map[string]string{"d.yaml": "containers:\n- image: registry.k8s.io/ingress-nginx/controller:v1.9.6@sha256:abc\n"}, "3.1"},
-		// Chart 4.9.x does not follow the controller's numbering.
-		{map[string]string{"c.yaml": "releases:\n- chart: ingress-nginx/ingress-nginx\n  version: 4.9.1\n"}, ""},
+		// Chart 4.9.x does not follow the controller's numbering: 4.9.1 is
+		// v1.9.6, by the tag table.
+		{map[string]string{"c.yaml": "releases:\n- chart: ingress-nginx/ingress-nginx\n  version: 4.9.1\n"}, "3.1"},
+		// A chart release that is not a tag maps to nothing.
+		{map[string]string{"c.yaml": "releases:\n- chart: ingress-nginx/ingress-nginx\n  version: 4.9.7\n"}, ""},
 		// Two releases: which one serves the Ingress is not known.
 		{map[string]string{"a.yaml": "containers:\n- image: registry.k8s.io/ingress-nginx/controller:v1.13.0\n", "b.yaml": "containers:\n- image: registry.k8s.io/ingress-nginx/controller:v1.12.1\n"}, ""},
 	} {

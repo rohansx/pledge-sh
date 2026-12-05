@@ -53,9 +53,9 @@ var controllerImageRE = regexp.MustCompile(`(?:ingress-nginx/controller(?:-chroo
 // when Pledge knows it.
 //
 // Source: release 0.x images were built on Alpine 3.1x with OpenSSL 1.1.1
-// (kubernetes/ingress-nginx changelogs, from memory; registry.k8s.io was not
-// reachable to check an image). Nothing is recorded for 1.x: the version is
-// left empty and only the running controller can say.
+// (kubernetes/ingress-nginx changelogs, from memory; no 0.x image was
+// pulled). 1.x releases come from controllerBuilds, measured on the
+// published images; a release not in that table is left empty.
 func controllerLibrary(version, image string) string {
 	if strings.HasPrefix(version, "0.") {
 		return "1.1.1"
