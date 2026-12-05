@@ -243,7 +243,7 @@ spec:
 func TestDetectManifestsSynthetic(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"k8s/all.yaml":            manifests,
-		"k8s/controller.yaml":     "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: ingress-nginx-controller}\nspec:\n  template:\n    spec:\n      containers:\n      - name: controller\n        image: registry.k8s.io/ingress-nginx/controller:v1.12.1@sha256:abc\n",
+		"k8s/controller.yaml":     "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: ingress-nginx-controller}\nspec:\n  template:\n    spec:\n      containers:\n      - name: controller\n        image: registry.k8s.io/ingress-nginx/controller:v1.13.0@sha256:abc\n",
 		"chart/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\ndata:\n  ssl-ecdh-curve: {{ .Values.curve }}\n",
 		"README.md":               "ssl-ecdh-curve: X25519\n",
 	})
@@ -267,7 +267,7 @@ func TestDetectManifestsSynthetic(t *testing.T) {
 	}
 	// The controller's ConfigMap with neither key: the controller's defaults apply.
 	cm := got["ingress-nginx-controller"]
-	if cm.GroupsSet || cm.GroupsRaw != "library default" || !cm.TLS13 || cm.Line != 6 || cm.StackVersion != "1.12.1" || cm.LibraryVersion != "" {
+	if cm.GroupsSet || cm.GroupsRaw != "library default" || !cm.TLS13 || cm.Line != 6 || cm.StackVersion != "1.13.0" || cm.LibraryVersion != "3.5" {
 		t.Errorf("configmap: %+v", cm)
 	}
 	ctp := got["edge-tls"]

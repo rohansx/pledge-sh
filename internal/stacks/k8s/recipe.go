@@ -63,7 +63,7 @@ func setKey(s *site, node *yaml.Node, key, value string) ([]byte, error) {
 //
 // ingress-nginx. Precondition: the controller's OpenSSL has ML-KEM; a
 // release known to ship an older one is a blocker, because the project is
-// retired and Pledge knows no tag to move to. The edit: ssl-ecdh-curve
+// retired; the blocker names the releases built with OpenSSL 3.5. The edit: ssl-ecdh-curve
 // becomes the profile's groups with one tier per hybrid, and ssl-protocols
 // gains TLSv1.3.
 //
@@ -162,9 +162,9 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	if lib := s.ep.LibraryVersion; lib != "" {
 		if ok, known := finding.LibrarySupportsHybrid("OpenSSL", lib); known && !ok {
 			return nil, &stack.Blocked{
-				Reason: fmt.Sprintf("The ingress-nginx controller %s (%s) is built with OpenSSL %s, which has no ML-KEM, so no ConfigMap value can enable the hybrid. Community ingress-nginx is retired upstream, and Pledge knows no controller tag that ships OpenSSL 3.5 to move to.",
-					s.ep.StackVersion, s.ep.Attrs["controller_image"], lib),
-				Tried: []string{"looked for a controller release known to ship OpenSSL 3.5 or newer"},
+				Reason: fmt.Sprintf("The ingress-nginx controller %s (%s) is built with OpenSSL %s, which has no ML-KEM, so no ConfigMap value can enable the hybrid. %s Moving the controller is a cluster change Pledge does not make. %s",
+					s.ep.StackVersion, s.ep.Attrs["controller_image"], lib, firstHybridReleases, Retired),
+				Tried: []string{"looked up the controller release's OpenSSL in the table measured from the released images"},
 			}
 		}
 	}
@@ -207,7 +207,7 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		"The ingress-nginx controller was not started. The values were tested as nginx directives on a stock nginx built with OpenSSL 3.5. The controller accepts this group list only if its own nginx is built with OpenSSL 3.5 or newer; an older build rejects the configuration and keeps serving the previous one. Check `nginx -V` in the controller pod before merging.",
 		Retired)
 	if kx.LogGroup {
-		ch.Notes = append(ch.Notes, "No logging was added. To measure which clients still connect classically, add `$ssl_curve` to `log-format-upstream`.")
+		ch.Notes = append(ch.Notes, "No logging was added. To measure which clients still connect classically, add `$ssl_curve` to `log-format-upstream`. The controller's nginx (1.27.1 in v1.13.0 to v1.15.1, measured) writes a group OpenSSL has no short name for by its codepoint, so X25519MLKEM768 appears as `0x11ec`, SecP256r1MLKEM768 as `0x11eb` and SecP384r1MLKEM1024 as `0x11ed`.")
 	}
 	ch.Affected = stack.AffectedClients(fc.Baseline, kx)
 	return ch, nil

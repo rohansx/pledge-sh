@@ -66,61 +66,68 @@ type controllerBuild struct {
 	alpine, nginx, openssl string
 }
 
-// controllerBuilds maps a controller release to its base image's Alpine
-// release, nginx version and OpenSSL (Alpine's openssl package).
+// controllerBuilds maps a controller release to its image's Alpine release,
+// nginx version and OpenSSL (minor version; the exact build in the comment).
 //
-// Source, read on 4 December 2026: for each controller-v* tag of
-// kubernetes/ingress-nginx, images/nginx/rootfs/Dockerfile (FROM alpine:...)
-// and images/nginx/rootfs/build.sh (NGINX_VERSION) at that tag; Alpine's
-// openssl version per release from alpinelinux/aports, branch N-stable,
-// main/openssl/APKBUILD (3.18 and 3.19: 3.1.8; 3.20 and 3.21: 3.3.7; 3.22
-// and 3.23: 3.5.10 at the branch heads). The minor version is what matters
-// here: ML-KEM needs OpenSSL 3.5. Tags whose tree names a base image other
-// than the one built from it (1.10.1 to 1.10.4, 1.11.0 to 1.11.2) are left
-// out. No controller image was pulled to confirm any of this.
+// Measured on 5 December 2026 by pulling registry.k8s.io/ingress-nginx/
+// controller:vX.Y.Z for every release listed and running, in the image,
+// cat /etc/alpine-release and nginx -V ("built with OpenSSL"). The table
+// was first read from the source tree at each tag (images/nginx/rootfs/
+// Dockerfile, build.sh) and Alpine's openssl APKBUILD; the measurement
+// agreed on every OpenSSL minor version, corrected v1.10.0's nginx (1.25.3,
+// not 1.21.6) and several Alpine patch releases, and added v1.10.1 to
+// v1.10.4 and v1.11.0 to v1.11.2, which the source reading had left out.
+// The minor version is what matters here: ML-KEM needs OpenSSL 3.5.
 var controllerBuilds = map[string]controllerBuild{
-	"1.8.0":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"},
-	"1.8.4":  {alpine: "3.18.2", nginx: "1.21.6", openssl: "3.1"},
-	"1.9.1":  {alpine: "3.18.4", nginx: "1.21.6", openssl: "3.1"},
-	"1.9.4":  {alpine: "3.18.4", nginx: "1.21.6", openssl: "3.1"},
-	"1.9.5":  {alpine: "3.19.0", nginx: "1.21.6", openssl: "3.1"},
-	"1.9.6":  {alpine: "3.19.0", nginx: "1.21.6", openssl: "3.1"},
-	"1.10.0": {alpine: "3.19.1", nginx: "1.21.6", openssl: "3.1"},
-	"1.10.5": {alpine: "3.20", nginx: "1.25.5", openssl: "3.3"},
-	"1.10.6": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.11.3": {alpine: "3.20", nginx: "1.25.5", openssl: "3.3"},
-	"1.11.4": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.11.5": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.11.6": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.11.7": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.11.8": {alpine: "3.22", nginx: "1.25.5", openssl: "3.5"},
-	"1.12.0": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.12.1": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.12.2": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.12.3": {alpine: "3.21", nginx: "1.25.5", openssl: "3.3"},
-	"1.12.4": {alpine: "3.22", nginx: "1.25.5", openssl: "3.5"},
-	"1.12.5": {alpine: "3.22", nginx: "1.25.5", openssl: "3.5"},
-	"1.12.6": {alpine: "3.22", nginx: "1.25.5", openssl: "3.5"},
-	"1.12.7": {alpine: "3.22.1", nginx: "1.25.5", openssl: "3.5"},
-	"1.12.8": {alpine: "3.22.2", nginx: "1.25.5", openssl: "3.5"},
-	"1.13.0": {alpine: "3.22", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.1": {alpine: "3.22", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.2": {alpine: "3.22", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.3": {alpine: "3.22.1", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.4": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.5": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.6": {alpine: "3.23.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.7": {alpine: "3.23.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.8": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"},
-	"1.13.9": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"},
-	"1.14.0": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.14.1": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.14.2": {alpine: "3.23.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.14.3": {alpine: "3.23.2", nginx: "1.27.1", openssl: "3.5"},
-	"1.14.4": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"},
-	"1.14.5": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"},
-	"1.15.0": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"},
-	"1.15.1": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"},
+	"1.8.0":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"}, // OpenSSL 3.1.0
+	"1.8.4":  {alpine: "3.18.4", nginx: "1.21.6", openssl: "3.1"}, // OpenSSL 3.1.3
+	"1.9.1":  {alpine: "3.18.0", nginx: "1.21.6", openssl: "3.1"}, // OpenSSL 3.1.1
+	"1.9.4":  {alpine: "3.18.4", nginx: "1.21.6", openssl: "3.1"}, // OpenSSL 3.1.3
+	"1.9.5":  {alpine: "3.19.0", nginx: "1.21.6", openssl: "3.1"}, // OpenSSL 3.1.4
+	"1.9.6":  {alpine: "3.19.0", nginx: "1.21.6", openssl: "3.1"}, // OpenSSL 3.1.4
+	"1.10.0": {alpine: "3.19.1", nginx: "1.25.3", openssl: "3.1"}, // OpenSSL 3.1.4
+	"1.10.1": {alpine: "3.19.1", nginx: "1.25.3", openssl: "3.1"}, // OpenSSL 3.1.4
+	"1.10.2": {alpine: "3.20.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.1
+	"1.10.3": {alpine: "3.20.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.1
+	"1.10.4": {alpine: "3.20.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.1
+	"1.10.5": {alpine: "3.20.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.2
+	"1.10.6": {alpine: "3.21.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.2
+	"1.11.0": {alpine: "3.20.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.1
+	"1.11.1": {alpine: "3.20.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.1
+	"1.11.2": {alpine: "3.20.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.1
+	"1.11.3": {alpine: "3.20.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.2
+	"1.11.4": {alpine: "3.21.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.2
+	"1.11.5": {alpine: "3.21.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.3
+	"1.11.6": {alpine: "3.21.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.3
+	"1.11.7": {alpine: "3.21.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.3
+	"1.11.8": {alpine: "3.22.0", nginx: "1.25.5", openssl: "3.5"}, // OpenSSL 3.5.0
+	"1.12.0": {alpine: "3.21.0", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.2
+	"1.12.1": {alpine: "3.21.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.3
+	"1.12.2": {alpine: "3.21.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.3
+	"1.12.3": {alpine: "3.21.3", nginx: "1.25.5", openssl: "3.3"}, // OpenSSL 3.3.3
+	"1.12.4": {alpine: "3.22.0", nginx: "1.25.5", openssl: "3.5"}, // OpenSSL 3.5.0
+	"1.12.5": {alpine: "3.22.1", nginx: "1.25.5", openssl: "3.5"}, // OpenSSL 3.5.1
+	"1.12.6": {alpine: "3.22.1", nginx: "1.25.5", openssl: "3.5"}, // OpenSSL 3.5.2
+	"1.12.7": {alpine: "3.22.1", nginx: "1.25.5", openssl: "3.5"}, // OpenSSL 3.5.3
+	"1.12.8": {alpine: "3.22.2", nginx: "1.25.5", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.13.0": {alpine: "3.22.0", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.0
+	"1.13.1": {alpine: "3.22.1", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.1
+	"1.13.2": {alpine: "3.22.1", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.2
+	"1.13.3": {alpine: "3.22.1", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.3
+	"1.13.4": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.13.5": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.13.6": {alpine: "3.23.2", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.13.7": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.13.8": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.5
+	"1.13.9": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.5
+	"1.14.0": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.14.1": {alpine: "3.22.2", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.14.2": {alpine: "3.23.2", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.14.3": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.4
+	"1.14.4": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.5
+	"1.14.5": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.5
+	"1.15.0": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.5
+	"1.15.1": {alpine: "3.23.3", nginx: "1.27.1", openssl: "3.5"}, // OpenSSL 3.5.5
 }
 
 // firstHybridReleases is said wherever the controller release matters.
@@ -217,6 +224,9 @@ type versionRef struct {
 	file, text string
 	line       int
 	version    string
+	// upstream: the project's own image (or its chart, which defaults to
+	// it), so controllerBuilds applies.
+	upstream bool
 }
 
 // nginxBackend is what the controller renders for one Ingress's backend.
@@ -401,7 +411,7 @@ func scanBackends(rel string, data []byte) (sites []*site, snippets []*snippetRe
 			}
 			if _, img := mapGet(n, "image"); img != nil && img.Kind == yaml.ScalarNode {
 				if m := controllerImageRE.FindStringSubmatch(img.Value); m != nil {
-					versions = append(versions, versionRef{rel, img.Value, img.Line, m[1]})
+					versions = append(versions, versionRef{rel, img.Value, img.Line, m[1], upstreamImage(img.Value)})
 				}
 			}
 			// A chart reference: helmfile and HelmRelease (chart, version),
@@ -417,7 +427,7 @@ func scanBackends(rel string, data []byte) (sites []*site, snippets []*snippetRe
 				for _, key := range []string{"version", "targetRevision"} {
 					if k, v := mapGet(n, key); k != nil {
 						if c := chartController(scalarText(v)); c != "" {
-							versions = append(versions, versionRef{rel, "chart " + chart + " " + scalarText(v), k.Line, c})
+							versions = append(versions, versionRef{rel, "chart " + chart + " " + scalarText(v), k.Line, c, true})
 						}
 					}
 				}
@@ -460,7 +470,7 @@ func attachBackends(sites []*site, snippets []*snippetRef, versions []versionRef
 			ep.StackVersion = nb.version.version
 			ep.Attrs["controller_version"] = nb.version.version
 			ep.Sources = append(ep.Sources, finding.Source{Role: "base_image", File: nb.version.file, Line: nb.version.line, Text: nb.version.text})
-			if b, ok := controllerBuilds[nb.version.version]; ok {
+			if b, ok := controllerBuilds[nb.version.version]; ok && nb.version.upstream {
 				nb.build = &b
 				ep.LibraryVersion = b.openssl
 				ep.Attrs["controller_build"] = fmt.Sprintf("Alpine %s, nginx %s, OpenSSL %s", b.alpine, b.nginx, b.openssl)
@@ -570,8 +580,6 @@ http {
     client_body_temp_path /tmp/pledge-client-body;
     proxy_temp_path /tmp/pledge-proxy;
     fastcgi_temp_path /tmp/pledge-fastcgi;
-    uwsgi_temp_path /tmp/pledge-uwsgi;
-    scgi_temp_path /tmp/pledge-scgi;
     ` + mod + `_ssl_session_reuse off;
 ` + strings.ReplaceAll(http.String(), "            ", "    ") + `    server {
         listen 127.0.0.1:` + strconv.Itoa(backendPort) + `;

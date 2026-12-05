@@ -30,8 +30,6 @@ http {
     client_body_temp_path /tmp/pledge-client-body;
     proxy_temp_path /tmp/pledge-proxy;
     fastcgi_temp_path /tmp/pledge-fastcgi;
-    uwsgi_temp_path /tmp/pledge-uwsgi;
-    scgi_temp_path /tmp/pledge-scgi;
     server {
         listen 443 ssl;
         server_name pledge-throwaway.test;

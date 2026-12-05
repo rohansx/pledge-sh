@@ -56,11 +56,27 @@ var controllerImageRE = regexp.MustCompile(`(?:ingress-nginx/controller(?:-chroo
 // (kubernetes/ingress-nginx changelogs, from memory; registry.k8s.io was not
 // reachable to check an image). Nothing is recorded for 1.x: the version is
 // left empty and only the running controller can say.
-func controllerLibrary(version string) string {
+func controllerLibrary(version, image string) string {
 	if strings.HasPrefix(version, "0.") {
 		return "1.1.1"
 	}
+	if b, ok := controllerBuilds[version]; ok && upstreamImage(image) {
+		return b.openssl
+	}
 	return ""
+}
+
+// upstreamImage reports whether an image reference names the controller
+// image the project publishes, the one controllerBuilds was measured on.
+// Rebuilds under another registry (mcr.microsoft.com's, for one) carry the
+// same tag but their own base image and OpenSSL.
+func upstreamImage(image string) bool {
+	for _, p := range []string{"registry.k8s.io/ingress-nginx/controller", "k8s.gcr.io/ingress-nginx/controller"} {
+		if strings.HasPrefix(image, p+":") || strings.HasPrefix(image, p+"-chroot:") || strings.HasPrefix(image, p+"@") {
+			return true
+		}
+	}
+	return false
 }
 
 type imageRef struct {
@@ -363,7 +379,7 @@ func scan(r *repo.Repo) []*site {
 		}
 		if s.image != nil {
 			s.ep.StackVersion = s.image.version
-			s.ep.LibraryVersion = controllerLibrary(s.image.version)
+			s.ep.LibraryVersion = controllerLibrary(s.image.version, s.image.image)
 			s.ep.Attrs["controller_image"] = s.image.image
 			s.ep.Sources = append(s.ep.Sources, finding.Source{Role: "base_image", File: s.image.file, Line: s.image.line, Text: s.image.image})
 		}
@@ -378,7 +394,7 @@ func scan(r *repo.Repo) []*site {
 			s := &site{rel: im.file, kind: KindImage, image: im}
 			s.ep = finding.Endpoint{ID: finding.MakeID("k8s-ingress", im.file, fmt.Sprintf("image/%d", i)), Layer: "tls", Stack: "k8s-ingress",
 				Direction: finding.Inbound, File: im.file, Line: im.line, Name: "ingress-nginx controller " + im.version,
-				StackVersion: im.version, TLSLibrary: "OpenSSL", LibraryVersion: controllerLibrary(im.version),
+				StackVersion: im.version, TLSLibrary: "OpenSSL", LibraryVersion: controllerLibrary(im.version, im.image),
 				GroupsRaw: "library default", TLS13: true,
 				Attrs:   map[string]string{"kind": KindImage, "controller_image": im.image, "upstream_status": Retired},
 				Sources: []finding.Source{{Role: "base_image", File: im.file, Line: im.line, Text: im.image}}}

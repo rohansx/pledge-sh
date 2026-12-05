@@ -22,6 +22,7 @@ import (
 
 	"github.com/pledge-dev/pledge/internal/harness"
 	"github.com/pledge-dev/pledge/internal/policy"
+	"github.com/pledge-dev/pledge/internal/probe"
 	"github.com/pledge-dev/pledge/internal/sandbox"
 	"github.com/pledge-dev/pledge/internal/stack"
 )
@@ -328,13 +329,20 @@ func (s *Session) Run(ctx context.Context, repoDir string, rig *stack.Rig, opts 
 
 	// Cross-check the client's view against what the server logged.
 	if rig.ServerLog != "" {
-		out, _ := s.D.Exec(ctx, c.ID, "cat", rig.ServerLog)
 		want := rep.HandshakeGroup
 		if want == "" {
 			want = rep.Negotiated
 		}
+		// A server can write its line after the client has its answer; give
+		// the last handshake's line a moment to arrive before reporting it
+		// missing.
+		out, _ := s.D.Exec(ctx, c.ID, "cat", rig.ServerLog)
+		for i := 0; i < 10 && want != "" && !loggedGroup(out, want); i++ {
+			time.Sleep(200 * time.Millisecond)
+			out, _ = s.D.Exec(ctx, c.ID, "cat", rig.ServerLog)
+		}
 		t := harness.Test{ID: "S1", Name: "Server log agrees with the client", Expected: want + " in the server's log"}
-		t.Pass = want != "" && strings.Contains(strings.ToLower(out), strings.ToLower(want))
+		t.Pass = loggedGroup(out, want)
 		t.Observed = map[bool]string{true: want + " logged", false: "not logged"}[t.Pass]
 		if b, ok := opts.Baseline.Test("S1"); ok {
 			t.Before = b.Observed
@@ -374,4 +382,31 @@ func tailLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// loggedGroup reports whether a server log names the group the client
+// negotiated. A log line can name it in any spelling probe accepts
+// ("prime256v1" for P-256), or by its codepoint: nginx before 1.27.x writes
+// a group with no OpenSSL NID as hex, so the ingress-nginx v1.15.1
+// controller (nginx 1.27.1, OpenSSL 3.5.5) logs X25519MLKEM768 as "0x11ec".
+func loggedGroup(log, want string) bool {
+	g, ok := probe.ParseGroup(want)
+	if want == "" || !ok {
+		return want != "" && strings.Contains(strings.ToLower(log), strings.ToLower(want))
+	}
+	for _, f := range strings.FieldsFunc(strings.ToLower(log), func(r rune) bool {
+		return !(r == '-' || r == '_' || r == '.' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z'))
+	}) {
+		if strings.HasPrefix(f, "0x") {
+			var v uint64
+			if _, err := fmt.Sscanf(f, "0x%x", &v); err == nil && probe.Group(v) == g {
+				return true
+			}
+			continue
+		}
+		if lg, ok := probe.ParseGroup(f); ok && lg == g {
+			return true
+		}
+	}
+	return false
 }
