@@ -49,6 +49,7 @@ type proxyRef struct {
 	spec     *yaml.Node // spec mapping, or nil
 	tls      *yaml.Node // spec.backendTLS mapping, or nil
 	tlsLine  int
+	image    *egRef // the Envoy image spec.provider sets, or nil
 }
 
 // Policy states: where the connection's settings come from.
@@ -98,6 +99,7 @@ func scanPolicies(rel string, data []byte) (pols []policyRef, proxies []proxyRef
 				p := proxyRef{rel: rel, doc: doc, name: name, ns: ns, line: kk.Line}
 				if sp := mapPath(obj, "spec"); sp != nil && sp.Kind == yaml.MappingNode {
 					p.spec = sp
+					p.image = proxyImage(rel, sp, ns, name)
 					if k, v := mapGet(sp, "backendTLS"); k != nil {
 						if v = deref(v); v != nil && v.Kind == yaml.MappingNode {
 							p.tls, p.tlsLine = v, k.Line

@@ -217,13 +217,13 @@ func TestEngineFixesSzinnBackendTLSPolicy(t *testing.T) {
 	if out.Status != fix.Fixed || len(out.ChangedFiles) != 1 || out.ChangedFiles[0] != "kubernetes/main/apps/network/envoy-gateway/config/envoy.yaml" {
 		t.Fatalf("status %s, files %v: %s", out.Status, out.ChangedFiles, out.Blocker)
 	}
-	// The repository pins Envoy Gateway 1.10.0, which deploys Envoy 1.40.2:
-	// its default upstream list already starts with the hybrid (Envoy 1.39
+	// The main cluster's EnvoyProxy sets image envoy:v1.40.2 (the release
+	// Envoy Gateway 1.10.0 deploys anyway): its default upstream list already starts with the hybrid (Envoy 1.39
 	// and older offer X25519, P-256), but it is not the profile's list.
 	if c5, _ := out.Before.Test("C5"); c5.Observed != "X25519MLKEM768, X25519, P-256" {
 		t.Errorf("baseline C5: %+v", c5)
 	}
-	if len(out.RigNotes) == 0 || !strings.HasPrefix(out.RigNotes[0], "gateway: Envoy Gateway v1.10.0") {
+	if len(out.RigNotes) == 0 || !strings.HasPrefix(out.RigNotes[0], "gateway: EnvoyProxy envoy sets image mirror.gcr.io/envoyproxy/envoy:v1.40.2") {
 		t.Errorf("rig notes: %v", out.RigNotes)
 	}
 }

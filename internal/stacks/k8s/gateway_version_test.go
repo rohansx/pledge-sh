@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestGatewayReleaseFromRepositories(t *testing.T) {
 		eg, envoyVer string
 	}{
 		{realrepo.EwatkinsTalos, "1.10.0", "1.40.2"},   // OCIRepository ref.tag
-		{realrepo.M00nwtchrHomelab, "1.9.2", "1.39.1"}, // OCIRepository ref.tag
+		{realrepo.M00nwtchrHomelab, "1.9.2", "1.40.0"}, // OCIRepository ref.tag v1.9.2 (Envoy 1.39.1); every EnvoyProxy sets image envoy:v1.40.0
 		{realrepo.RedDragonFlux, "1.9.3", "1.39.5"},    // HelmRelease chart version
 		{realrepo.AngelnuGitops, "", ""},               // ref.semver "1.9.x" pins nothing
 	} {
@@ -68,5 +69,53 @@ func TestGatewayReleaseRigAndBlock(t *testing.T) {
 	var bl *stack.Blocked
 	if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "v1.2.8") || !strings.Contains(bl.Reason, "Envoy 1.32.4") || !strings.Contains(bl.Reason, "v1.3.0 onwards") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// An EnvoyProxy that sets its Envoy image runs that release, whatever the
+// chart deploys by default.
+func TestGatewayEnvoyImageFromRepositories(t *testing.T) {
+	dir := realrepo.Checkout(t, realrepo.SzinnHomelab)
+	n := 0
+	for _, e := range gatewayEndpoints(t, dir) {
+		if !strings.HasPrefix(e.File, "kubernetes/main/") {
+			continue
+		}
+		n++
+		if e.Attrs["envoy_version"] != "1.40.2" || !strings.Contains(e.Attrs["envoy_image"], "envoyproxy/envoy:v1.40.2") {
+			t.Errorf("%s %s: envoy %q image %q", e.File, e.Name, e.Attrs["envoy_version"], e.Attrs["envoy_image"])
+		}
+	}
+	if n == 0 {
+		t.Fatal("no main-cluster endpoints")
+	}
+}
+
+const egProxyImage = "apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyProxy\nmetadata:\n  name: proxy\n  namespace: gw\nspec:\n  provider:\n    type: Kubernetes\n    kubernetes:\n      envoyDeployment:\n        container:\n          image: %s\n  backendTLS:\n    ecdhCurves: [X25519]\n"
+
+func TestGatewayEnvoyImageRigAndBlock(t *testing.T) {
+	chart := "spec:\n  chart:\n    spec:\n      chart: gateway-helm\n      version: 1.2.8\n"
+	// The chart deploys Envoy 1.32.4, but the EnvoyProxy runs 1.40.2: the rig runs it, nothing blocks.
+	dir := writeTree(t, map[string]string{"gw/proxy.yaml": fmt.Sprintf(egProxyImage, "mirror.gcr.io/envoyproxy/envoy:distroless-v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb"), "flux/eg.yaml": chart})
+	ep := gatewayEndpoints(t, dir)[0]
+	if ep.Attrs["envoy_version"] != "1.40.2" || ep.Attrs["gateway_version"] != "1.2.8" {
+		t.Fatalf("%v", ep.Attrs)
+	}
+	rigs, err := (Stack{}).Rig(repo.Open(dir), ep)
+	if err != nil || len(rigs) != 2 || rigs[0].Image != "envoyproxy/envoy:v1.40.2" || !strings.HasPrefix(rigs[0].Notes[0], "gateway: EnvoyProxy gw/proxy sets image") {
+		t.Fatalf("%v %+v", err, rigs)
+	}
+	// No chart, an EnvoyProxy image of Envoy 1.32.1: blocked, naming the image.
+	dir = writeTree(t, map[string]string{"gw/proxy.yaml": fmt.Sprintf(egProxyImage, "envoyproxy/envoy:v1.32.1")})
+	ep = gatewayEndpoints(t, dir)[0]
+	_, err = (Stack{}).Fix(repo.Open(dir), ep, aligned, stack.FixContext{Attempt: 1, Baseline: &harness.Report{}})
+	var bl *stack.Blocked
+	if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "envoyproxy/envoy:v1.32.1") || !strings.Contains(bl.Reason, "Envoy 1.32.1") {
+		t.Fatalf("%v", err)
+	}
+	// A tag that is not a release (dev builds) is not read.
+	dir = writeTree(t, map[string]string{"gw/proxy.yaml": fmt.Sprintf(egProxyImage, "envoyproxy/envoy-dev:latest")})
+	if ep = gatewayEndpoints(t, dir)[0]; ep.Attrs["envoy_version"] != "" {
+		t.Fatalf("%v", ep.Attrs)
 	}
 }

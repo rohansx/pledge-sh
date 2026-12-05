@@ -410,6 +410,7 @@ func scan(r *repo.Repo) []*site {
 	sites = append(sites, backends...)
 	sites = append(sites, policySites(pols, proxies, refs, eg)...)
 	attachGateway(sites, egRefs)
+	attachEnvoyImages(sites, proxies)
 	sort.SliceStable(sites, func(i, j int) bool {
 		if sites[i].rel != sites[j].rel {
 			return sites[i].rel < sites[j].rel

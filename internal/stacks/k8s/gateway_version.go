@@ -3,6 +3,7 @@ package k8s
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -110,11 +111,102 @@ func versionLess(a, b string) bool {
 	return false
 }
 
-// egRef is an Envoy Gateway release named in a repository.
+// egRef is an Envoy Gateway release named in a repository, or an Envoy
+// image an EnvoyProxy sets.
 type egRef struct {
 	file, text string
 	line       int
-	version    string // without the v
+	version    string // Envoy Gateway release, without the v; "" for an image
+	envoy      string // the Envoy release that runs
+	proxy      string // ns/name of the EnvoyProxy that sets the image
+}
+
+// envoyImageRE is an Envoy release image: envoyproxy/envoy or
+// envoyproxy/envoy-distroless from any registry, a vX.Y.Z or
+// distroless-vX.Y.Z tag, an optional digest. Dev builds and other tags name
+// no release and are not read.
+var envoyImageRE = regexp.MustCompile(`^(?:[^\s]*/)?envoyproxy/envoy(?:-distroless)?:(?:distroless-)?v(\d+\.\d+\.\d+)(?:@sha256:[0-9a-f]{64})?$`)
+
+// proxyImage reads the Envoy image an EnvoyProxy sets in
+// spec.provider.kubernetes.envoyDeployment (or envoyDaemonSet)
+// .container.image.
+func proxyImage(rel string, spec *yaml.Node, ns, name string) *egRef {
+	for _, w := range []string{"envoyDeployment", "envoyDaemonSet"} {
+		img := mapPath(spec, "provider", "kubernetes", w, "container", "image")
+		if img == nil || img.Kind != yaml.ScalarNode {
+			continue
+		}
+		if m := envoyImageRE.FindStringSubmatch(strings.TrimSpace(img.Value)); m != nil {
+			id := name
+			if ns != "" {
+				id = ns + "/" + name
+			}
+			return &egRef{file: rel, line: img.Line, text: img.Value, envoy: m[1], proxy: id}
+		}
+	}
+	return nil
+}
+
+// attachEnvoyImages puts the Envoy image an EnvoyProxy sets on the sites it
+// runs: an EnvoyProxy's own backendTLS, a policy whose settings come from it,
+// and otherwise any Envoy Gateway site when every EnvoyProxy in the
+// repository sets the same release. It wins over the chart's default.
+func attachEnvoyImages(sites []*site, proxies []proxyRef) {
+	repoWide := (*egRef)(nil)
+	same := len(proxies) > 0
+	for _, p := range proxies {
+		switch {
+		case p.image == nil:
+			same = false
+		case repoWide == nil:
+			repoWide = p.image
+		case repoWide.envoy != p.image.envoy:
+			same = false
+		}
+	}
+	for _, s := range sites {
+		if s.kind != KindClientTLS && s.kind != KindBackendTLS && s.kind != KindPolicyBackend {
+			continue
+		}
+		var ref *egRef
+		switch {
+		case s.proxy != nil:
+			ref = s.proxy.image
+		case s.kind == KindBackendTLS && ownProxy(s, proxies) != nil:
+			// The EnvoyProxy that holds this backendTLS.
+			ref = ownProxy(s, proxies).image
+		case same:
+			ref = repoWide
+		}
+		if ref == nil {
+			continue
+		}
+		if s.eg != nil {
+			ref = &egRef{file: ref.file, line: ref.line, text: ref.text, envoy: ref.envoy, proxy: ref.proxy, version: s.eg.version}
+		}
+		s.eg = ref
+		s.ep.Attrs["envoy_version"] = ref.envoy
+		s.ep.Attrs["envoy_image"] = ref.text
+		s.ep.Sources = append(s.ep.Sources, finding.Source{Role: "base_image", File: ref.file, Line: ref.line, Text: ref.text})
+	}
+}
+
+// ownProxy is the EnvoyProxy whose spec.backendTLS the site is, or nil.
+func ownProxy(s *site, proxies []proxyRef) *proxyRef {
+	for i := range proxies {
+		if p := &proxies[i]; p.rel == s.rel && p.tls != nil && p.tlsLine == s.ep.Line {
+			return p
+		}
+	}
+	return nil
+}
+
+// what says where the Envoy release comes from.
+func (r *egRef) what() string {
+	if r.proxy != "" {
+		return fmt.Sprintf("EnvoyProxy %s sets image %s (%s:%d)", r.proxy, r.text, r.file, r.line)
+	}
+	return fmt.Sprintf("Envoy Gateway v%s (%s, %s:%d) deploys Envoy %s", r.version, r.text, r.file, r.line, r.envoy)
 }
 
 func isGatewayChart(s string) bool {
@@ -137,7 +229,7 @@ func scanGatewayVersions(rel string, data []byte) []egRef {
 	add := func(k, v *yaml.Node, what string) {
 		ver := strings.TrimPrefix(strings.TrimSpace(scalarText(v)), "v")
 		if _, ok := egEnvoy[ver]; ok && k != nil {
-			out = append(out, egRef{file: rel, line: k.Line, text: what + " " + scalarText(v), version: ver})
+			out = append(out, egRef{file: rel, line: k.Line, text: what + " " + scalarText(v), version: ver, envoy: egEnvoy[ver]})
 		}
 	}
 	for _, root := range doc.roots() {
@@ -191,12 +283,12 @@ func attachGateway(sites []*site, refs []egRef) {
 func (s *site) gatewayRigs(ep finding.Endpoint, stock string, build func(img string, note func(string) string) (*stack.Rig, error)) ([]*stack.Rig, error) {
 	var rigs []*stack.Rig
 	if s.eg != nil && ep.Attrs["test_image"] == "" && os.Getenv("PLEDGE_K8S_STOCK_ONLY") != "1" {
-		ev := egEnvoy[s.eg.version]
+		ev := s.eg.envoy
 		img := "envoyproxy/envoy:v" + ev
 		r, err := build(img, func(n string) string {
 			n = strings.Replace(n, "on stock "+img, "on "+img, 1)
-			n = strings.Replace(n, "and the Envoy build it deploys may differ", "but the Envoy release it deploys was the one tested", 1)
-			return "gateway: Envoy Gateway v" + s.eg.version + " (" + s.eg.text + ", " + s.eg.file + ") deploys Envoy " + ev + "; " + strings.TrimPrefix(n, "extract: ")
+			n = strings.Replace(n, "and the Envoy build it deploys may differ", "but the Envoy release it runs was the one tested", 1)
+			return "gateway: " + s.eg.what() + "; " + strings.TrimPrefix(n, "extract: ")
 		})
 		if err != nil {
 			return nil, err
@@ -216,9 +308,16 @@ func (s *site) gatewayBlocked() *stack.Blocked {
 	if s.eg == nil {
 		return nil
 	}
-	ev := egEnvoy[s.eg.version]
+	ev := s.eg.envoy
 	if !versionLess(ev, envoyHybridSince) {
 		return nil
+	}
+	if s.eg.proxy != "" {
+		return &stack.Blocked{
+			Reason: fmt.Sprintf("%s, which is Envoy %s. That Envoy rejects X25519MLKEM768 in ecdh_curves (\"Failed to initialize ECDH curves\", measured), so no setting can make it offer the hybrid. Envoy %s or newer accepts it. Changing the Envoy image is a cluster change Pledge does not make.",
+				s.eg.what(), ev, envoyHybridSince),
+			Tried: []string{"read the Envoy image the EnvoyProxy sets", "ran envoy --mode validate with ecdh_curves X25519MLKEM768 on that release"},
+		}
 	}
 	return &stack.Blocked{
 		Reason: fmt.Sprintf("This repository runs Envoy Gateway v%s (%s, %s:%d), which deploys Envoy %s. That Envoy rejects X25519MLKEM768 in ecdh_curves (\"Failed to initialize ECDH curves\", measured), so no setting can make it offer the hybrid. %s Upgrading Envoy Gateway is a cluster change Pledge does not make.",
