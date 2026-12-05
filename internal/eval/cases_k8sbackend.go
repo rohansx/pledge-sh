@@ -81,6 +81,10 @@ spec:
 			File: "deploy/helm/endoriumfort/values.yaml", Line: 86, Direction: finding.Outbound,
 			Want: fix.Blocked,
 			Why:  "A chart's values.yaml sets backend-protocol HTTPS under ingress.annotations, which templates/ingress.yaml copies onto the Ingress. No proxy-ssl-secret and no snippet: nginx's default list goes out, and with no snippet to carry proxy_ssl_conf_command the job is blocked."},
+		Case{ID: "k8s-backend-toboshii-plex-helmrelease", Stack: "k8s-ingress", Pin: pin(realrepo.ToboshiiHomeOps),
+			File: "cluster/apps/media/plex/helm-release.yaml", Line: 54, Direction: finding.Outbound,
+			Want: fix.Blocked, WantCode: finding.LibTooOld,
+			Why: "A Flux HelmRelease whose inline values set backend-protocol HTTPS and carry a configuration-snippet, so a route exists. But the repository's ingress-nginx chart is 4.2.3: controller v1.3.0, measured as Alpine 3.16.0, nginx 1.19.10, OpenSSL 1.1.1q, which has no ML-KEM. Blocked on the controller, with no change."},
 		Case{ID: "k8s-backend-seeded-helm-values-snippet", Stack: "k8s-ingress", File: "chart/values.yaml", Direction: finding.Outbound,
 			Files: map[string]string{
 				"chart/Chart.yaml":             "apiVersion: v2\nname: app\nversion: 0.1.0\n",

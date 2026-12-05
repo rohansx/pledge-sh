@@ -128,3 +128,76 @@ func TestEngineBlocksEndoriumFortValues(t *testing.T) {
 		t.Errorf("blocker: %s", out.Blocker)
 	}
 }
+
+const fluxRelease = `apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: web
+  namespace: apps
+spec:
+  chart:
+    spec:
+      chart: app-template
+      version: 3.0.0
+  values:
+    ingress:
+      main:
+        annotations:
+          nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+          nginx.ingress.kubernetes.io/configuration-snippet: |
+            more_set_headers "X-A: b";
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: api
+spec:
+  source:
+    chart: app
+    helm:
+      valuesObject:
+        ingress:
+          annotations:
+            nginx.ingress.kubernetes.io/backend-protocol: "GRPCS"
+`
+
+// Values written inline in a Flux HelmRelease or an Argo CD Application.
+func TestDetectInlineHelmValues(t *testing.T) {
+	dir := writeTree(t, map[string]string{"apps/web.yaml": fluxRelease})
+	got := valuesEndpoints(t, dir)
+	web, api := got["ingress.main"], got["ingress"]
+	if len(got) != 2 || web.Name != "web ingress.main" || web.Line != 15 || api.Name != "api ingress" || api.Attrs["backend_protocol"] != "GRPCS" {
+		t.Fatalf("%v", got)
+	}
+	if !strings.Contains(web.Attrs["helm_note"], "app-template") || !strings.Contains(web.Attrs["helm_note"], "not in the repository") {
+		t.Errorf("note: %s", web.Attrs["helm_note"])
+	}
+	ch, err := (Stack{}).Fix(repo.Open(dir), web, aligned, stack.FixContext{Attempt: 1, Baseline: &harness.Report{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := changed(fluxRelease, read(t, dir, "apps/web.yaml")); got != "+            proxy_ssl_conf_command Groups X25519MLKEM768/secp384r1;\n" || len(ch.Files) != 1 {
+		t.Errorf("diff:\n%s", got)
+	}
+}
+
+// toboshii/home-ops: Plex's HelmRelease sets HTTPS with a snippet, and the
+// repository's ingress-nginx chart is 4.2.3, whose controller v1.3.0 is built
+// with OpenSSL 1.1.1q: blocked, with no change.
+func TestEngineBlocksToboshiiPlex(t *testing.T) {
+	needDocker(t)
+	dir := realrepo.Checkout(t, realrepo.ToboshiiHomeOps)
+	e, ok := valuesEndpoints(t, dir)["ingress.main"]
+	if !ok || e.Name != "plex ingress.main" || e.File != "cluster/apps/media/plex/helm-release.yaml" || e.Line != 54 || e.LibraryVersion != "1.1.1" {
+		t.Fatalf("%+v", e)
+	}
+	out := engine(t, dir, e)
+	if out.Status != fix.Blocked || out.Diff != "" || out.Finding.Code != finding.LibTooOld {
+		t.Fatalf("%s %s %s\n%s", out.Status, out.Finding.Code, out.Blocker, out.Diff)
+	}
+	for _, want := range []string{"v1.3.0", "OpenSSL 1.1.1", "chart ingress-nginx 4.2.3"} {
+		if !strings.Contains(out.Blocker, want) {
+			t.Errorf("blocker lacks %q: %s", want, out.Blocker)
+		}
+	}
+}
