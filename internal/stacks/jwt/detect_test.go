@@ -109,19 +109,14 @@ func TestDetectPythonPyJWT(t *testing.T) {
 }
 
 // PyAPNs2 keeps its only signing site (a constant, ES256, and the call that
-// reads it) in apns2/credentials.py. The repository layer refuses to read
-// files named like credentials, so Pledge reports nothing here: a known
-// miss, kept visible by this test, and never a wrong finding. The scanner
-// itself reads the same shape correctly.
+// reads it) in apns2/credentials.py. Until 5 December 2026 the repository
+// layer refused every file named credentials.*, source code included, and
+// this site was a known miss.
 func TestDetectPythonConstant(t *testing.T) {
-	dir, eps := detectPin(t, realrepo.PyAPNs2)
-	if len(eps) != 0 {
-		t.Fatalf("%v", rows(eps))
-	}
-	if !repo.IsSecretPath("apns2/credentials.py") {
-		t.Fatal("the miss is expected only because the path is refused")
-	}
-	_ = dir
+	_, eps := detectPin(t, realrepo.PyAPNs2)
+	same(t, rows(eps), []string{
+		"apns2/credentials.py:13 ES256 python/PyJWT constant P-256 | AUTH-JWT-CLASSICAL blocked",
+	})
 	hits := scanPython([]byte("import jwt\n\nDEFAULT_TOKEN_ENCRYPTION_ALGORITHM = 'ES256'\n\ndef f(k, encryption_algorithm=DEFAULT_TOKEN_ENCRYPTION_ALGORITHM):\n    return jwt.encode({}, k, algorithm=encryption_algorithm)\n"))
 	if len(hits) != 1 || hits[0].role != "constant" || hits[0].alg != "ES256" || hits[0].line != 3 || hits[0].library != "PyJWT" {
 		t.Fatalf("%+v", hits)

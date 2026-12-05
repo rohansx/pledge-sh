@@ -102,5 +102,8 @@ func init() {
 		Case{ID: "jwt-es256-report-only", Stack: "jwt", Pin: pin(realrepo.AppleAuthNode), File: "src/token.js",
 			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
 			Why: "Token signing has no safe automatic change: the outcome is a blocker report and no diff."},
+		Case{ID: "jwt-pyapns2-credentials-py", Stack: "jwt", Pin: pin(realrepo.PyAPNs2), File: "apns2/credentials.py", Line: 13,
+			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
+			Why: "The ES256 constant and the jwt.encode call that reads it live in apns2/credentials.py, source code that the secret-path filter used to refuse. Read now; reported, never changed."},
 	)
 }

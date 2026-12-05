@@ -9,9 +9,10 @@ import (
 
 func TestSecretPaths(t *testing.T) {
 	secret := []string{"deploy/tls/server.key", "id_rsa", ".ssh/id_ed25519", ".env", "config/.env.production",
-		"k8s/secrets.yaml", "terraform.tfstate", "certs/privkey.pem", "a/private-key.pem", "etc/ssh/ssh_host_ed25519_key", "store.p12", ".npmrc"}
+		"k8s/secrets.yaml", "terraform.tfstate", "credentials", ".aws/credentials", "gcp/credentials.json", "credentials.yml", "credentials.ini", "certs/privkey.pem", "a/private-key.pem", "etc/ssh/ssh_host_ed25519_key", "store.p12", ".npmrc"}
 	public := []string{"deploy/tls/server.crt", "certs/fullchain.pem", "id_rsa.pub", "nginx.conf", "etc/ssh/ssh_host_ed25519_key.pub",
-		".env.example", "keys.go", "docs/secrets.md", "sshd_config"}
+		".env.example", "keys.go", "docs/secrets.md", "sshd_config",
+		"apns2/credentials.py", "auth/credentials.go", "src/credentials.ts", "lib/Credentials.java", "credentials.rs"}
 	for _, p := range secret {
 		if !IsSecretPath(p) {
 			t.Errorf("%s should be secret", p)

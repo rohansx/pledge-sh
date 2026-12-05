@@ -37,6 +37,11 @@ var secretRE = regexp.MustCompile(`(?i)(^|/)(` +
 	`credentials(\.[a-z]+)?|\.netrc|\.npmrc|\.pypirc|htpasswd|\.htpasswd` +
 	`)$`)
 
+// sourceCredentialsRE is a source file named credentials.*: code that
+// loads or uses credentials (and often signs tokens), not a credentials
+// store. It is read like any other source file.
+var sourceCredentialsRE = regexp.MustCompile(`(?i)(^|/)credentials\.(py|go|js|mjs|cjs|ts|tsx|java|kt|rs|rb|cs|php|swift|scala)$`)
+
 // ErrSecret is returned when a path matches a key or secret pattern.
 var ErrSecret = errors.New("repo: path matches a key or secret pattern and is never read")
 
@@ -44,6 +49,9 @@ var ErrSecret = errors.New("repo: path matches a key or secret pattern and is ne
 // Public material (certificates, *.pub keys) is not secret.
 func IsSecretPath(rel string) bool {
 	rel = filepath.ToSlash(rel)
+	if sourceCredentialsRE.MatchString(rel) {
+		return false
+	}
 	if strings.HasSuffix(rel, ".pub") || strings.HasSuffix(rel, ".example") || strings.HasSuffix(rel, ".sample") || strings.HasSuffix(rel, ".template") {
 		return false
 	}
