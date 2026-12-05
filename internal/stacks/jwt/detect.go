@@ -133,16 +133,22 @@ func settings(toks []token, sep string, single, plural []string, assign string) 
 	return out
 }
 
-func scanNode(data []byte) []hit {
-	toks := lex(data, styleJS)
-	lib := ""
+// nodeLibrary names the JWT package a JavaScript or TypeScript module
+// imports or requires, if any.
+func nodeLibrary(toks []token) string {
 	for _, l := range []string{"jsonwebtoken", "jose", "fast-jwt", "express-jwt", "passport-jwt", "@nestjs/jwt", "koa-jwt"} {
 		for _, t := range toks {
-			if t.kind == tString && t.text == l && lib == "" {
-				lib = l
+			if t.kind == tString && t.text == l {
+				return l
 			}
 		}
 	}
+	return ""
+}
+
+func scanNode(data []byte) []hit {
+	toks := lex(data, styleJS)
+	lib := nodeLibrary(toks)
 	if lib == "" {
 		return nil
 	}
@@ -191,17 +197,30 @@ func pyLibrary(toks []token) string {
 	return lib
 }
 
-// pyCrossFile finds algorithm constants defined in Python modules that
+// crossFile finds algorithm constants defined in modules that
 // import no JWT library, and read by name (NAME, or mod.NAME) in a module
+// of the same language
 // that does: Consts.DEFAULT_JWT_ALGORITHM, settings.JWT_ALGORITHM. The site
 // is the definition, which is where the algorithm is decided; each one is
 // reported with the first place a JWT module reads it. Every definition of a
 // name that is read is reported, since which one is imported is not traced.
-func pyCrossFile(src map[string][]byte) map[string][]hit {
+// crossLang is one language for crossFile.
+type crossLang struct {
+	name    string
+	st      style
+	library func([]token) string
+}
+
+var (
+	pyCross   = crossLang{"python", stylePy, pyLibrary}
+	nodeCross = crossLang{"node", styleJS, nodeLibrary}
+)
+
+func crossFile(lang crossLang, src map[string][]byte) map[string][]hit {
 	files := map[string][]token{}
 	unindented := map[string]map[int]bool{}
 	for rel, data := range src {
-		files[rel] = lex(data, stylePy)
+		files[rel] = lex(data, lang.st)
 		u := map[int]bool{}
 		for i, l := range strings.Split(string(data), "\n") {
 			u[i+1] = l != "" && l[0] != ' ' && l[0] != '\t'
@@ -215,7 +234,7 @@ func pyCrossFile(src map[string][]byte) map[string][]hit {
 	defs := map[string][]def{}
 	var names []string
 	for rel, toks := range files {
-		if pyLibrary(toks) != "" {
+		if lang.library(toks) != "" {
 			continue
 		}
 		for _, h := range settings(toks, "=", nil, nil, "=") {
@@ -242,7 +261,7 @@ func pyCrossFile(src map[string][]byte) map[string][]hit {
 	for _, name := range names {
 		for _, rel := range readers {
 			toks := files[rel]
-			lib := pyLibrary(toks)
+			lib := lang.library(toks)
 			if lib == "" {
 				continue
 			}
@@ -262,7 +281,7 @@ func pyCrossFile(src map[string][]byte) map[string][]hit {
 			}
 			for _, d := range defs[name] {
 				h := d.h
-				h.language, h.library, h.reader = "python", lib, fmt.Sprintf("%s:%d", rel, line)
+				h.language, h.library, h.reader = lang.name, lib, fmt.Sprintf("%s:%d", rel, line)
 				out[d.rel] = append(out[d.rel], h)
 			}
 			break
@@ -485,7 +504,7 @@ func scanFile(rel string, data []byte) []hit {
 func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 	var rels []string
 	perFile := map[string][]hit{}
-	py := map[string][]byte{}
+	py, node := map[string][]byte{}, map[string][]byte{}
 	for _, rel := range r.Files() {
 		if testPathRE.MatchString(rel) {
 			continue
@@ -501,12 +520,22 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 		}
 		rels = append(rels, rel)
 		perFile[rel] = scanFile(rel, data)
-		if strings.EqualFold(path.Ext(rel), ".py") {
+		switch strings.ToLower(path.Ext(rel)) {
+		case ".py":
 			py[rel] = data
+		case ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx":
+			if b := strings.ToLower(path.Base(rel)); !strings.HasSuffix(b, ".min.js") && !strings.HasSuffix(b, ".d.ts") {
+				node[rel] = data
+			}
 		}
 	}
-	for rel, hs := range pyCrossFile(py) {
-		perFile[rel] = append(perFile[rel], hs...)
+	for _, c := range []struct {
+		lang crossLang
+		src  map[string][]byte
+	}{{pyCross, py}, {nodeCross, node}} {
+		for rel, hs := range crossFile(c.lang, c.src) {
+			perFile[rel] = append(perFile[rel], hs...)
+		}
 	}
 	for _, rel := range rels {
 		hits := perFile[rel]

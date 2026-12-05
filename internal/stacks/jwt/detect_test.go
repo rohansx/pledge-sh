@@ -341,3 +341,22 @@ func TestCrossFileNeedsAReader(t *testing.T) {
 	}
 	same(t, rows(eps), []string{"app/consts.py:1 ES256 python/PyJWT constant P-256 | AUTH-JWT-CLASSICAL blocked"})
 }
+
+// The same in TypeScript: WebThings Gateway's ec.JWT_ALGORITHM, defined in
+// src/ec-crypto.ts and read by the jsonwebtoken model. Its test file also
+// reads it and is not the reader named.
+func TestDetectNodeCrossFileConstant(t *testing.T) {
+	_, eps := detectPin(t, realrepo.WebThingsGateway)
+	var got []string
+	for _, r := range rows(eps) {
+		if strings.HasPrefix(r, "src/ec-crypto.ts:") {
+			got = append(got, r)
+		}
+	}
+	same(t, got, []string{"src/ec-crypto.ts:92 ES256 node/jsonwebtoken constant P-256 | AUTH-JWT-CLASSICAL blocked"})
+	for _, e := range eps {
+		if e.File == "src/ec-crypto.ts" && !strings.Contains(e.Attrs["detail"], "src/models/jsonwebtoken.ts:162") {
+			t.Errorf("detail: %q", e.Attrs["detail"])
+		}
+	}
+}

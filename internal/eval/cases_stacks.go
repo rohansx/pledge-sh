@@ -111,5 +111,8 @@ func init() {
 		Case{ID: "jwt-vas3k-django-settings", Stack: "jwt", Pin: pin(realrepo.Vas3kClub), File: "club/settings.py", Line: 270,
 			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
 			Why: "OPENID_JWT_ALGORITHM = \"RS256\" in Django settings, read as settings.OPENID_JWT_ALGORITHM by the Authlib OpenID provider. Reported, never changed."},
+		Case{ID: "jwt-webthings-cross-file-constant", Stack: "jwt", Pin: pin(realrepo.WebThingsGateway), File: "src/ec-crypto.ts", Line: 92,
+			Want: fix.Blocked, WantCode: finding.JWTAlgClassical,
+			Why: "export const JWT_ALGORITHM = 'ES256' in a module that imports no JWT package, read as ec.JWT_ALGORITHM by the jsonwebtoken model. Reported, never changed."},
 	)
 }
