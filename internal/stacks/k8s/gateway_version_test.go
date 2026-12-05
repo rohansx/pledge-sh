@@ -34,7 +34,7 @@ func TestGatewayReleaseFromRepositories(t *testing.T) {
 		{realrepo.EwatkinsTalos, "1.10.0", "1.40.2"},   // OCIRepository ref.tag
 		{realrepo.M00nwtchrHomelab, "1.9.2", "1.40.0"}, // OCIRepository ref.tag v1.9.2 (Envoy 1.39.1); every EnvoyProxy sets image envoy:v1.40.0
 		{realrepo.RedDragonFlux, "1.9.3", "1.39.5"},    // HelmRelease chart version
-		{realrepo.AngelnuGitops, "", ""},               // ref.semver "1.9.x" pins nothing
+		{realrepo.AngelnuGitops, "1.9.4", "1.39.6"},    // ref.semver "1.9.x": the highest release in the range
 	} {
 		dir := realrepo.Checkout(t, c.pin)
 		eps := gatewayEndpoints(t, dir)
@@ -117,5 +117,31 @@ func TestGatewayEnvoyImageRigAndBlock(t *testing.T) {
 	dir = writeTree(t, map[string]string{"gw/proxy.yaml": fmt.Sprintf(egProxyImage, "envoyproxy/envoy-dev:latest")})
 	if ep = gatewayEndpoints(t, dir)[0]; ep.Attrs["envoy_version"] != "" {
 		t.Fatalf("%v", ep.Attrs)
+	}
+}
+
+// A semver range resolves to the highest Envoy Gateway release in the table
+// that satisfies it, as Flux would pick on 5 December 2026.
+func TestGatewayRange(t *testing.T) {
+	for in, want := range map[string]string{
+		"1.9.x": "1.9.4", "1.2.*": "1.2.8", "~1.8.0": "1.8.6", "~1.8": "1.8.6", "^1.2.0": "1.10.0",
+		">=1.0.0 <1.3.0": "1.2.8", ">= 1.4.0, < 1.5.0": "1.4.6", "1.10.0": "", "2.x": "", "*": "1.10.0", "latest": "",
+	} {
+		if got := gatewayRange(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A range whose highest release deploys an Envoy without ML-KEM blocks,
+// and says the release was picked from the range.
+func TestGatewayRangeBlocks(t *testing.T) {
+	dir := writeTree(t, map[string]string{"gw/backend.yaml": egBackend,
+		"flux/eg.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata: {name: eg}\nspec:\n  url: oci://docker.io/envoyproxy/gateway-helm\n  ref:\n    semver: \"~1.2.0\"\n"})
+	ep := gatewayEndpoints(t, dir)[0]
+	_, err := (Stack{}).Fix(repo.Open(dir), ep, aligned, stack.FixContext{Attempt: 1, Baseline: &harness.Report{}})
+	var bl *stack.Blocked
+	if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "v1.2.8") || !strings.Contains(bl.Reason, "highest release in that range") || !strings.Contains(bl.Reason, "Envoy 1.32.4") {
+		t.Fatalf("%v", err)
 	}
 }

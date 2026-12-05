@@ -119,6 +119,108 @@ type egRef struct {
 	version    string // Envoy Gateway release, without the v; "" for an image
 	envoy      string // the Envoy release that runs
 	proxy      string // ns/name of the EnvoyProxy that sets the image
+	ranged     bool   // version is the highest release in a semver range
+}
+
+// gatewayRange resolves a semver range (1.9.x, 1.2.*, ~1.8.0, ^1.2.0,
+// >=1.0.0 <1.3.0, *) to the highest Envoy Gateway release in egEnvoy that
+// satisfies it, which is what Flux deploys if no later release has come
+// out. An exact version, or a range nothing in the table satisfies, gives "".
+var rangeOpRE = regexp.MustCompile(`(>=|<=|~>|[<>=~^])\s+`)
+
+func gatewayRange(r string) string {
+	r = strings.TrimSpace(r)
+	if r == "" || !strings.ContainsAny(r, "xX*~^<>=") {
+		return ""
+	}
+	parse := func(v string) (out [3]int, n int, ok bool) {
+		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+		for i, p := range strings.Split(v, ".") {
+			if i > 2 {
+				return out, 0, false
+			}
+			if p == "x" || p == "X" || p == "*" {
+				return out, i, true
+			}
+			x, err := strconv.Atoi(p)
+			if err != nil {
+				return out, 0, false
+			}
+			out[i], n = x, i+1
+		}
+		return out, n, true
+	}
+	cmp := func(a, b [3]int) int {
+		for i := range a {
+			if a[i] != b[i] {
+				return a[i] - b[i]
+			}
+		}
+		return 0
+	}
+	r = rangeOpRE.ReplaceAllString(r, "$1")
+	var checks []func([3]int) bool
+	for _, c := range strings.FieldsFunc(r, func(c rune) bool { return c == ',' || c == ' ' }) {
+		op := strings.TrimRight(c, "0123456789.xX*v")
+		if c == "*" || c == "x" || c == "X" {
+			checks = append(checks, func([3]int) bool { return true })
+			continue
+		}
+		v, n, ok := parse(strings.TrimPrefix(c, op))
+		if !ok {
+			return ""
+		}
+		switch op {
+		case "", "=":
+			if n == 3 {
+				checks = append(checks, func(x [3]int) bool { return cmp(x, v) == 0 })
+				continue
+			}
+			lo, hi := v, v
+			if n == 0 {
+				checks = append(checks, func([3]int) bool { return true })
+				continue
+			}
+			hi[n-1]++
+			checks = append(checks, func(x [3]int) bool { return cmp(x, lo) >= 0 && cmp(x, hi) < 0 })
+		case "~", "~>":
+			lo, hi := v, v
+			if n >= 2 {
+				hi = [3]int{v[0], v[1] + 1, 0}
+			} else {
+				hi = [3]int{v[0] + 1, 0, 0}
+			}
+			checks = append(checks, func(x [3]int) bool { return cmp(x, lo) >= 0 && cmp(x, hi) < 0 })
+		case "^":
+			lo, hi := v, [3]int{v[0] + 1, 0, 0}
+			if v[0] == 0 {
+				hi = [3]int{0, v[1] + 1, 0}
+			}
+			checks = append(checks, func(x [3]int) bool { return cmp(x, lo) >= 0 && cmp(x, hi) < 0 })
+		case ">=":
+			checks = append(checks, func(x [3]int) bool { return cmp(x, v) >= 0 })
+		case ">":
+			checks = append(checks, func(x [3]int) bool { return cmp(x, v) > 0 })
+		case "<=":
+			checks = append(checks, func(x [3]int) bool { return cmp(x, v) <= 0 })
+		case "<":
+			checks = append(checks, func(x [3]int) bool { return cmp(x, v) < 0 })
+		default:
+			return ""
+		}
+	}
+	best, bestV := "", [3]int{-1, 0, 0}
+	for rel := range egEnvoy {
+		v, _, _ := parse(rel)
+		ok := len(checks) > 0
+		for _, c := range checks {
+			ok = ok && c(v)
+		}
+		if ok && cmp(v, bestV) > 0 {
+			best, bestV = rel, v
+		}
+	}
+	return best
 }
 
 // envoyImageRE is an Envoy release image: envoyproxy/envoy or
@@ -206,6 +308,9 @@ func (r *egRef) what() string {
 	if r.proxy != "" {
 		return fmt.Sprintf("EnvoyProxy %s sets image %s (%s:%d)", r.proxy, r.text, r.file, r.line)
 	}
+	if r.ranged {
+		return fmt.Sprintf("Envoy Gateway v%s (%s, %s:%d: the highest release in that range as of 5 December 2026; a later one would be deployed in its place) deploys Envoy %s", r.version, r.text, r.file, r.line, r.envoy)
+	}
 	return fmt.Sprintf("Envoy Gateway v%s (%s, %s:%d) deploys Envoy %s", r.version, r.text, r.file, r.line, r.envoy)
 }
 
@@ -227,9 +332,14 @@ func scanGatewayVersions(rel string, data []byte) []egRef {
 	}
 	var out []egRef
 	add := func(k, v *yaml.Node, what string) {
+		if k == nil {
+			return
+		}
 		ver := strings.TrimPrefix(strings.TrimSpace(scalarText(v)), "v")
-		if _, ok := egEnvoy[ver]; ok && k != nil {
+		if _, ok := egEnvoy[ver]; ok {
 			out = append(out, egRef{file: rel, line: k.Line, text: what + " " + scalarText(v), version: ver, envoy: egEnvoy[ver]})
+		} else if r := gatewayRange(scalarText(v)); r != "" {
+			out = append(out, egRef{file: rel, line: k.Line, text: what + " " + scalarText(v), version: r, envoy: egEnvoy[r], ranged: true})
 		}
 	}
 	for _, root := range doc.roots() {
@@ -245,8 +355,10 @@ func scanGatewayVersions(rel string, data []byte) []egRef {
 				}
 			}
 			if strings.Contains(scalarText(mapPath(n, "url")), "envoyproxy/gateway-helm") {
-				if k, v := mapGet(mapPath(n, "ref"), "tag"); k != nil {
-					add(k, v, "OCI chart envoyproxy/gateway-helm")
+				for _, key := range []string{"tag", "semver"} {
+					if k, v := mapGet(mapPath(n, "ref"), key); k != nil {
+						add(k, v, "OCI chart envoyproxy/gateway-helm "+key)
+					}
 				}
 			}
 		})
@@ -320,8 +432,8 @@ func (s *site) gatewayBlocked() *stack.Blocked {
 		}
 	}
 	return &stack.Blocked{
-		Reason: fmt.Sprintf("This repository runs Envoy Gateway v%s (%s, %s:%d), which deploys Envoy %s. That Envoy rejects X25519MLKEM768 in ecdh_curves (\"Failed to initialize ECDH curves\", measured), so no setting can make it offer the hybrid. %s Upgrading Envoy Gateway is a cluster change Pledge does not make.",
-			s.eg.version, s.eg.text, s.eg.file, s.eg.line, ev, firstHybridGateway),
+		Reason: fmt.Sprintf("This repository runs %s. That Envoy rejects X25519MLKEM768 in ecdh_curves (\"Failed to initialize ECDH curves\", measured), so no setting can make it offer the hybrid. %s Upgrading Envoy Gateway is a cluster change Pledge does not make.",
+			s.eg.what(), firstHybridGateway),
 		Tried: []string{"looked up the Envoy release Envoy Gateway deploys (DefaultEnvoyProxyImage at its tag)", "ran envoy --mode validate with ecdh_curves X25519MLKEM768 on that release"},
 	}
 }
