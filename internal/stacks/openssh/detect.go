@@ -38,10 +38,15 @@ const (
 	KindKeyHolder = "authorized-key-holder" // one holder's keys in a list that grants access
 )
 
+// tmplExt is the suffix a prefixed config name may carry (ssh_sshd_config.j2,
+// etc_ssh_sshd_config.erb): template extensions only, so code that mentions
+// the name (parse_sshd_config.go) is not read.
+const tmplExt = `(\.(j2|jinja2?|tmpl|tpl|erb|template|conf|epp))?`
+
 var (
 	docExtRE     = regexp.MustCompile(`\.(\d|md|rst|html?|txt|pdf|png|svg|adoc|pod|patch|diff)$`)
-	serverNameRE = regexp.MustCompile(`(^|/)(sshd_config[^/]*|opensshd\.conf[^/]*|sshd_config\.d/[^/]+|[^/]*sshd[^/]*\.conf(\.[a-z0-9]+)?)$`)
-	clientNameRE = regexp.MustCompile(`(^|/)(ssh_config[^/]*|openssh\.conf[^/]*|ssh_config\.d/[^/]+|\.?ssh/config)$`)
+	serverNameRE = regexp.MustCompile(`(^|/)(sshd_config[^/]*|opensshd\.conf[^/]*|sshd_config\.d/[^/]+|[^/]*sshd[^/]*\.conf(\.[a-z0-9]+)?|[^/]*[_-]sshd_config` + tmplExt + `)$`)
+	clientNameRE = regexp.MustCompile(`(^|/)(ssh_config[^/]*|openssh\.conf[^/]*|ssh_config\.d/[^/]+|\.?ssh/config|[^/]*[_-]ssh_config` + tmplExt + `)$`)
 )
 
 var serverWords = map[string]bool{"kexalgorithms": true, "hostkey": true, "hostkeyalgorithms": true, "permitrootlogin": true,
@@ -314,6 +319,9 @@ func (u *unit) version() string {
 
 var (
 	ubuntuPathRE = regexp.MustCompile(`(?i)ubuntu[^/0-9]{0,12}(\d\d)[._](\d\d)`)
+	// A directory named only by an Ubuntu release number (16.04, 22.10):
+	// the YY.04 / YY.10 scheme is Ubuntu's.
+	ubuntuDirRE  = regexp.MustCompile(`(^|/)(1[4-9]|2[0-9])\.(04|10)/`)
 	debianPathRE = regexp.MustCompile(`(?i)debian[^/0-9]{0,4}(\d\d?)(?:[^0-9]|$)`)
 	rhelPathRE   = regexp.MustCompile(`(?i)(?:rhel|centos|rocky|almalinux)[^/0-9]{0,4}(\d)(?:[^0-9]|$)`)
 )
@@ -326,7 +334,13 @@ var (
 // accepting an algorithm name says nothing about the old one, which refuses
 // to start on a name it does not know.
 func HostReleaseOfPath(rel string) (version, release string) {
-	if m := ubuntuPathRE.FindStringSubmatch(rel); m != nil {
+	m := ubuntuPathRE.FindStringSubmatch(rel)
+	if m == nil {
+		if d := ubuntuDirRE.FindStringSubmatch(rel); d != nil {
+			m = []string{d[0], d[2], d[3]}
+		}
+	}
+	if m != nil {
 		tag := m[1] + "." + m[2]
 		v := map[string]string{"14.04": "6.6p1", "16.04": "7.2p2", "18.04": "7.6p1"}[tag]
 		if v == "" {

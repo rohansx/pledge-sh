@@ -391,13 +391,16 @@ func TestClassifyVersions(t *testing.T) {
 // whatever a newer sshd in a test container accepts.
 func TestHostReleaseFromPath(t *testing.T) {
 	for rel, want := range map[string]string{
-		"UbuntuServer_16.04LTS/templates/sshd_config": "7.2p2",
-		"UbuntuServer_18.04LTS/templates/sshd_config": "7.6p1",
-		"roles/ssh/files/ubuntu-24.04/sshd_config":    "9.6p1",
-		"debian12/sshd_config":                        "9.2p1",
-		"centos7/etc/ssh/sshd_config":                 "7.4p1",
-		"etc/ssh/sshd_config":                         "",
-		"ubuntu/sshd_config":                          "",
+		"UbuntuServer_16.04LTS/templates/sshd_config":  "7.2p2",
+		"UbuntuServer_18.04LTS/templates/sshd_config":  "7.6p1",
+		"roles/ssh/files/ubuntu-24.04/sshd_config":     "9.6p1",
+		"debian12/sshd_config":                         "9.2p1",
+		"centos7/etc/ssh/sshd_config":                  "7.4p1",
+		"etc/ssh/sshd_config":                          "",
+		"ubuntu/sshd_config":                           "",
+		"roles/ssh/templates/16.04/ssh_sshd_config.j2": "7.2p2",
+		"roles/ssh/templates/22.04/sshd_config":        "8.9p1",
+		"v1.16.04/sshd_config":                         "",
 	} {
 		if got, _ := HostReleaseOfPath(rel); got != want {
 			t.Errorf("%s: OpenSSH %q, want %q", rel, got, want)
@@ -452,4 +455,39 @@ func TestInlineJoinExpressionIsADirective(t *testing.T) {
 		return
 	}
 	t.Fatalf("no key exchange endpoint: %+v", eps)
+}
+
+// Role templates often carry a prefix: ssh_sshd_config.j2 (mgcrea),
+// etc_ssh_sshd_config.j2 (nodiscc/xsrv). Code that merely mentions the name
+// is not a config.
+func TestPrefixedConfigNames(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"roles/ssh/templates/ssh_sshd_config.j2":        true,
+		"roles/common/templates/etc_ssh_sshd_config.j2": true,
+		"files/my-sshd_config":                          true,
+		"roles/ssh/templates/etc_ssh_ssh_config.j2":     true,
+		"tests/test_sshd_config.py":                     false,
+		"lib/parse_sshd_config.go":                      false,
+	} {
+		if got := serverNameRE.MatchString(rel) || clientNameRE.MatchString(rel); got != want {
+			t.Errorf("%s: %v", rel, got)
+		}
+	}
+	dir := realrepo.Checkout(t, realrepo.MgcreaPlaybooks)
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range eps {
+		if e.File == "roles/system/ssh/templates/16.04/ssh_sshd_config.j2" && e.Attrs["kind"] == KindKex {
+			found = true
+			if e.StackVersion != "7.2p2" {
+				t.Errorf("16.04 template: %+v", e)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("ssh_sshd_config.j2 not read")
+	}
 }

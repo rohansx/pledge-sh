@@ -311,9 +311,11 @@ func (e *Engine) Fix(ctx context.Context, repoDir string, ep finding.Endpoint, p
 		out.Finding = reclassifyClient(out.Finding, base.Report, base.Live, ep, kx)
 	} else if ep.Layer == "" || ep.Layer == "tls" {
 		out.Finding = reclassify(out.Finding, base.Report, base.Live, ep, kx)
-	} else if base.Live.StackVersion != "" {
+	} else if base.Live.StackVersion != "" && ep.Attrs["host_release"] == "" {
 		// Other layers: judge again with the version read from the running
-		// container, so the finding names what actually runs.
+		// container, so the finding names what actually runs. A release
+		// named in the file's path (host_release: the hosts it is written
+		// for, with no image to say otherwise) outranks the test container.
 		live := ep
 		live.StackVersion = base.Live.StackVersion
 		out.Finding = finding.ClassifyAny(live, pol, kx)

@@ -10,6 +10,9 @@ var (
 	DrduhConfig = Pin{"drduh/config", "6ec266268d883d06ffb884af3a253894afb85326"}
 	// An Ansible role whose sshd_config.j2 takes its lists from role defaults.
 	RootsTrellis = Pin{"roots/trellis", "14c56de884077992272ef66e3791854ecb319b4a"}
+	// An Ansible role whose templates are named ssh_sshd_config.j2, one per
+	// Ubuntu release (roles/system/ssh/templates/16.04/).
+	MgcreaPlaybooks = Pin{"mgcrea/ansible-web-playbooks", "4365076c2698d4b61b8f772b3557430e098ef8fd"}
 	// A Perl-templated sshd_config whose algorithm lists are computed by code.
 	OVHBastion = Pin{"ovh/the-bastion", "96ec5f6808636926060c20cba3e06cebd988fc14"}
 	// OpenSSH itself at V_10_6_P2, the first release line with the final
