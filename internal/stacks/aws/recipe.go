@@ -78,7 +78,34 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	var target, old string
 	cdkNote := ""
 
-	if s.unset {
+	if s.unset && s.cdk {
+		// A CDK listener with no sslPolicy: turn on the feature flag that
+		// gives such listeners the post-quantum policy.
+		if s.cdkApp == "" {
+			return nil, &stack.Blocked{Reason: fmt.Sprintf("listener `%s` in %s names no sslPolicy, and no cdk.json was found to turn on %s. Add `sslPolicy: SslPolicy.TLS13_12_RES_PQ` to the listener, or the flag to the app's cdk.json context.", s.ep.Name, s.rel, cdkPQFlag)}
+		}
+		if pin, ok := findCDKPin(r.Read, r.Files(), s.rel); ok && versionLess(pin.version, cdkPQSince) {
+			if pin.exact {
+				return nil, &stack.Blocked{Reason: fmt.Sprintf("`%s` requires aws-cdk-lib %s, and the feature flag %s first exists in aws-cdk-lib %s. Raise the requirement to %s or later; Pledge does not upgrade the library.", pin.file, pin.version, cdkPQFlag, cdkPQSince, cdkPQSince)}
+			}
+			cdkNote = fmt.Sprintf("`%s` allows aws-cdk-lib from %s; the feature flag only takes effect from %s, so the installed release (see the lock file) must be at least %s.", pin.file, pin.version, cdkPQSince, cdkPQSince)
+		}
+		data, err := r.Read(s.cdkApp)
+		if err != nil {
+			return nil, err
+		}
+		out, err := enableCDKFlag(data)
+		if err != nil {
+			return nil, fmt.Errorf("aws-lb: %s: %w", s.cdkApp, err)
+		}
+		if err := r.Write(s.cdkApp, out); err != nil {
+			return nil, err
+		}
+		old, target = DefaultPolicy, cdkFlagPolicy
+		files[s.cdkApp] = true
+		ch.Steps = append(ch.Steps, fmt.Sprintf("Turn on `%s` in `%s`. CDK then sets `%s` on every HTTPS and TLS listener of the app that names no sslPolicy, `%s` in `%s` among them.", cdkPQFlag, s.cdkApp, cdkFlagPolicy, s.ep.Name, s.rel))
+		cdkNote = strings.TrimSpace(cdkNote + " AWS's flag picks the non-restricted policy (" + cdkFlagPolicy + ", AES-CBC kept for TLS 1.2 clients), not the restricted one Pledge writes elsewhere.")
+	} else if s.unset {
 		old, target = DefaultPolicy, RecommendedPQ
 		var out []byte
 		if s.tf != nil {

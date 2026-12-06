@@ -49,6 +49,9 @@ type site struct {
 	tfData []byte
 	props  *yaml.Node // CloudFormation Properties mapping
 	doc    *ydoc
+
+	cdk    bool   // a CDK listener with no sslPolicy
+	cdkApp string // the cdk.json that governs it, if any
 }
 
 func tlsProtocol(p string) bool {
@@ -463,6 +466,9 @@ func (s *site) finish() {
 	case s.unset:
 		policy = DefaultPolicy
 		ep.Attrs["policy_source"] = "no policy is set on this listener; the CLI, CloudFormation, CDK and Terraform then apply " + DefaultPolicy
+		if s.cdk {
+			ep.Attrs["policy_source"] = "no sslPolicy is set on this CDK listener and the feature flag " + cdkPQFlag + " is not on; Pledge records the AWS default " + DefaultPolicy + ", while aws-cdk's own description of the flag says RECOMMENDED_TLS (ELBSecurityPolicy-TLS13-1-2-2021-06) applies"
+		}
 	default:
 		// The listener is judged by the weakest policy it can resolve to.
 		target := s.lits[0]
@@ -517,7 +523,7 @@ func scan(r *repo.Repo) []*site {
 			continue
 		}
 		if data, err := r.Read(rel); err == nil {
-			sites = append(sites, scanCDKFile(rel, data)...)
+			sites = append(sites, scanCDKFile(r.Read, r.Files(), rel, data)...)
 		}
 	}
 	for _, s := range sites {

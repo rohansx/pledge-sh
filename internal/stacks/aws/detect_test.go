@@ -608,3 +608,69 @@ func TestCDKLibraryPin(t *testing.T) {
 		}
 	}
 }
+
+// A CDK listener serving HTTPS or TLS with no sslPolicy follows the app's
+// feature flag @aws-cdk/aws-elasticloadbalancingv2:usePostQuantumTlsPolicy
+// (aws-cdk-lib 2.245.0 and later): when it is on, CDK sets
+// ELBSecurityPolicy-TLS13-1-2-PQ-2025-09. The fix turns the flag on in
+// cdk.json; with the flag already on there is nothing to change; with no
+// cdk.json the fix is blocked. A plain HTTP listener is not a site.
+func TestCDKUnsetListenerFlag(t *testing.T) {
+	ts := "import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';\n\n" +
+		"alb.addListener('Https', {\n  port: 443,\n  certificates: [cert],\n});\n" +
+		"alb.addListener('Http', { port: 80, open: true });\n"
+	cdkJSON := "{\n  \"app\": \"npx ts-node bin/app.ts\",\n  \"context\": {\n    \"@aws-cdk/core:checkSecretUsage\": true\n  }\n}\n"
+	kx, _ := policy.ProfileKX(policy.Aligned)
+	const flag = "\"@aws-cdk/aws-elasticloadbalancingv2:usePostQuantumTlsPolicy\": true"
+
+	dir := writeTree(t, map[string]string{"infra/lib/web.ts": ts, "infra/cdk.json": cdkJSON, "infra/package.json": `{"dependencies": {"aws-cdk-lib": "2.250.0"}}`})
+	r := repo.Open(dir)
+	eps := detect(t, dir)
+	if len(eps) != 1 || eps[0].Name != "Https" || eps[0].Line != 3 || eps[0].Attrs["policy"] != DefaultPolicy {
+		t.Fatalf("%+v", eps)
+	}
+	ch, err := Stack{}.Fix(r, eps[0], kx, stack.FixContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := read(t, dir, "infra/cdk.json")
+	if !strings.Contains(got, "  \"context\": {\n    "+flag+",\n    \"@aws-cdk/core:checkSecretUsage\": true\n") || len(ch.Files) != 1 || ch.Files[0] != "infra/cdk.json" {
+		t.Fatalf("cdk.json:\n%s\nfiles %v", got, ch.Files)
+	}
+	if read(t, dir, "infra/lib/web.ts") != ts {
+		t.Fatal("the program was edited")
+	}
+
+	// The flag already on: the listener gets the post-quantum policy.
+	eps = detect(t, dir)
+	if len(eps) != 1 || eps[0].Attrs["policy"] != "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09" {
+		t.Fatalf("after: %+v", eps)
+	}
+	var nc *stack.NoChange
+	if _, err := (Stack{}).Fix(r, eps[0], kx, stack.FixContext{}); !errors.As(err, &nc) {
+		t.Fatalf("want no change, got %v", err)
+	}
+
+	// No cdk.json: nowhere to set the flag.
+	dir = writeTree(t, map[string]string{"lib/web.ts": ts})
+	eps = detect(t, dir)
+	var bl *stack.Blocked
+	if _, err := (Stack{}).Fix(repo.Open(dir), eps[0], kx, stack.FixContext{}); !errors.As(err, &bl) || !strings.Contains(bl.Reason, "cdk.json") {
+		t.Fatalf("want a blocker naming cdk.json, got %v", err)
+	}
+}
+
+// A plain HTTP listener that redirects to HTTPS mentions "HTTPS" only in
+// its redirect action, not in its own arguments: not a TLS listener
+// (datagovmy-ai's HttpRedirect was taken for one).
+func TestCDKRedirectListenerIsNotTLS(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"lib/web.ts": "import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';\n" +
+			"alb.addListener('Redirect', { port: 80, defaultAction: elbv2.ListenerAction.redirect({ protocol: 'HTTPS', port: '443' }) });\n",
+		"stacks/web.py": "from aws_cdk import aws_elasticloadbalancingv2 as elbv2\n" +
+			"alb.add_listener(\"HttpRedirect\", port=80, default_action=elbv2.ListenerAction.redirect(protocol=\"HTTPS\", port=\"443\", permanent=True))\n",
+	})
+	if eps := detect(t, dir); len(eps) != 0 {
+		t.Fatalf("%+v", eps)
+	}
+}

@@ -8,6 +8,7 @@ package aws
 // read here: there is no safe place to add one in a program.
 
 import (
+	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
@@ -42,10 +43,10 @@ func isCDKSource(rel string) bool {
 	return false
 }
 
-func scanCDKFile(rel string, data []byte) []*site {
+func scanCDKFile(read func(string) ([]byte, error), files []string, rel string, data []byte) []*site {
 	src := string(data)
 	low := strings.ToLower(src)
-	if !strings.Contains(low, "elasticloadbalancingv2") || !strings.Contains(src, "SslPolicy") {
+	if !strings.Contains(low, "elasticloadbalancingv2") || !strings.Contains(low, "listener") {
 		return nil
 	}
 	var sites []*site
@@ -76,7 +77,7 @@ func scanCDKFile(rel string, data []byte) []*site {
 		s.lits = []lit{{file: rel, start: m[2], end: m[3], line: line, value: pol, member: member}}
 		sites = append(sites, s)
 	}
-	return sites
+	return append(sites, scanCDKUnset(read, files, rel, src)...)
 }
 
 // cdkPQSince is the first aws-cdk-lib release whose SslPolicy enum has the
@@ -158,4 +159,185 @@ func versionLess(a, b string) bool {
 		}
 	}
 	return false
+}
+
+// cdkPQFlag is the aws-cdk feature flag that gives HTTPS and TLS listeners
+// with no sslPolicy the post-quantum policy cdkFlagPolicy (aws-cdk-lib
+// 2.245.0 and later; cx-api features.ts, ELB_USE_POST_QUANTUM_TLS_POLICY).
+const (
+	cdkPQFlag     = "@aws-cdk/aws-elasticloadbalancingv2:usePostQuantumTlsPolicy"
+	cdkFlagPolicy = "ELBSecurityPolicy-TLS13-1-2-PQ-2025-09"
+)
+
+var (
+	cdkListenerCallRE = regexp.MustCompile(`(?:\.addListener|\.add_listener|\.AddListener|new\s+[\w.]*(?:Application|Network)Listener)\s*\(`)
+	cdkTLSArgRE       = regexp.MustCompile(`(?i)\bcertificates\b|ApplicationProtocol[._]HTTPS|\bProtocol[._]TLS\b|protocol\s*[:=]\s*["'](https|tls)["']`)
+	cdkFirstStringRE  = regexp.MustCompile(`["']([^"'\n]+)["']`)
+	cdkFlagRE         = regexp.MustCompile(`"` + regexp.QuoteMeta(cdkPQFlag) + `"\s*:\s*(true|false|"true"|"false")`)
+	cdkContextRE      = regexp.MustCompile(`"context"\s*:\s*\{`)
+)
+
+// callArgs returns the text between the parenthesis at open and its match,
+// skipping strings.
+func callArgs(src string, open int) string {
+	depth := 0
+	for i := open; i < len(src); i++ {
+		switch c := src[i]; c {
+		case '"', '\'', '`':
+			for i++; i < len(src) && src[i] != c; i++ {
+				if src[i] == '\\' {
+					i++
+				}
+			}
+		case '(', '{', '[':
+			depth++
+		case ')', '}', ']':
+			if depth--; depth == 0 {
+				return src[open+1 : i]
+			}
+		}
+	}
+	return src[open+1:]
+}
+
+// ownArgs keeps the listener's own arguments: the top level, and the
+// props object passed at the top level ({ port, certificates } in
+// TypeScript). Anything nested deeper, such as a redirect action's
+// protocol: 'HTTPS', is dropped.
+func ownArgs(args string) string {
+	var b strings.Builder
+	var stack []byte
+	for i := 0; i < len(args); i++ {
+		c := args[i]
+		keep := len(stack) == 0 || len(stack) == 1 && stack[0] == '{'
+		switch c {
+		case '"', '\'', '`':
+			j := i + 1
+			for ; j < len(args) && args[j] != c; j++ {
+				if args[j] == '\\' {
+					j++
+				}
+			}
+			if j >= len(args) {
+				j = len(args) - 1
+			}
+			if keep {
+				b.WriteString(args[i : j+1])
+			}
+			i = j
+			continue
+		case '(', '[', '{':
+			if keep {
+				b.WriteByte(c)
+			}
+			stack = append(stack, c)
+			continue
+		case ')', ']', '}':
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			if len(stack) == 0 || len(stack) == 1 && stack[0] == '{' {
+				b.WriteByte(c)
+			}
+			continue
+		}
+		if keep {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// cdkApp finds the cdk.json that governs a program: the nearest one in
+// its directory or above.
+func cdkApp(files []string, rel string) string {
+	have := map[string]bool{}
+	for _, f := range files {
+		if path.Base(f) == "cdk.json" {
+			have[f] = true
+		}
+	}
+	for dir := path.Dir(rel); ; dir = path.Dir(dir) {
+		if p := path.Join(dir, "cdk.json"); have[p] {
+			return p
+		}
+		if dir == "." || dir == "/" || dir == "" {
+			return ""
+		}
+	}
+}
+
+// scanCDKUnset lists listener calls that serve HTTPS or TLS and name no
+// sslPolicy. When the app's cdk.json turns the post-quantum flag on, the
+// listener is recorded with the policy CDK then sets.
+func scanCDKUnset(read func(string) ([]byte, error), files []string, rel, src string) []*site {
+	var sites []*site
+	app := ""
+	appData := ""
+	for n, m := range cdkListenerCallRE.FindAllStringIndex(src, -1) {
+		args := callArgs(src, m[1]-1)
+		if strings.Contains(args, "sslPolicy") || strings.Contains(args, "ssl_policy") || strings.Contains(args, "SslPolicy") || !cdkTLSArgRE.MatchString(ownArgs(args)) {
+			continue
+		}
+		if app == "" {
+			if app = cdkApp(files, rel); app != "" {
+				if b, err := read(app); err == nil {
+					appData = string(b)
+				}
+			}
+		}
+		line := 1 + strings.Count(src[:m[0]], "\n")
+		name := fmt.Sprintf("listener at line %d", line)
+		if s := cdkFirstStringRE.FindStringSubmatch(args); s != nil {
+			name = s[1]
+		}
+		s := &site{rel: rel, cdk: true, cdkApp: app}
+		s.ep = finding.Endpoint{ID: finding.MakeID("aws-lb", rel, fmt.Sprintf("cdk-unset/%d", n)), Name: name, File: rel, Line: line,
+			Attrs: map[string]string{"format": "cdk"}}
+		if f := cdkFlagRE.FindStringSubmatchIndex(appData); f != nil && strings.Trim(appData[f[2]:f[3]], `"`) == "true" {
+			fl := 1 + strings.Count(appData[:f[0]], "\n")
+			s.lits = []lit{{file: app, start: f[2], end: f[3], line: fl, value: cdkFlagPolicy, via: "the CDK feature flag " + cdkPQFlag}}
+		} else {
+			s.unset = true
+		}
+		sites = append(sites, s)
+	}
+	return sites
+}
+
+// enableCDKFlag turns the post-quantum flag on in a cdk.json, keeping the
+// file's layout: an existing false becomes true; otherwise the key is added
+// first in "context", which is created when missing.
+func enableCDKFlag(data []byte) ([]byte, error) {
+	src := string(data)
+	var out string
+	if f := cdkFlagRE.FindStringSubmatchIndex(src); f != nil {
+		out = src[:f[2]] + "true" + src[f[3]:]
+	} else if c := cdkContextRE.FindStringIndex(src); c != nil {
+		rest := src[c[1]:]
+		indent := "    "
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			next := rest[nl+1:]
+			if t := strings.TrimLeft(next, " \t"); !strings.HasPrefix(t, "}") {
+				indent = next[:len(next)-len(t)]
+			}
+		}
+		sep := ","
+		if strings.HasPrefix(strings.TrimSpace(rest), "}") {
+			sep = ""
+		}
+		out = src[:c[1]] + "\n" + indent + `"` + cdkPQFlag + `": true` + sep + rest
+		if sep == "" {
+			out = src[:c[1]] + "\n" + indent + `"` + cdkPQFlag + `": true` + "\n" + strings.TrimLeft(rest, " \t\n")
+		}
+	} else if i := strings.IndexByte(src, '{'); i >= 0 {
+		out = src[:i+1] + "\n  \"context\": {\n    \"" + cdkPQFlag + "\": true\n  }," + src[i+1:]
+	} else {
+		return nil, fmt.Errorf("cdk.json has no JSON object")
+	}
+	var v any
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
 }
