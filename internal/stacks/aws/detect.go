@@ -33,6 +33,7 @@ type lit struct {
 	value      string // "" when the text is not a policy name (null)
 	bare       bool   // the range is a whole expression; write a quoted string
 	via        string // how the listener reaches it; "" when written on the listener
+	member     string // a CDK SslPolicy member standing for value; the text is the member
 }
 
 // site is a listener with what the recipe needs to edit it.
@@ -481,6 +482,9 @@ func (s *site) finish() {
 		if s.props != nil {
 			via = "SslPolicy"
 		}
+		if target.member != "" {
+			via = "SslPolicy." + target.member
+		}
 		if target.via != "" {
 			via = target.via
 		}
@@ -507,6 +511,14 @@ func scan(r *repo.Repo) []*site {
 			continue
 		}
 		sites = append(sites, scanCFNFile(rel, data)...)
+	}
+	for _, rel := range r.Files() {
+		if !isCDKSource(rel) {
+			continue
+		}
+		if data, err := r.Read(rel); err == nil {
+			sites = append(sites, scanCDKFile(rel, data)...)
+		}
 	}
 	for _, s := range sites {
 		s.finish()

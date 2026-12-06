@@ -29,6 +29,9 @@ var (
 	// on a gateway whose TLS listeners an ingress controller adds later.
 	AKSArgo = Pin{"24may/aks-argo", "663a11d042efd1880a6c1377acf605930f113ea4"}
 	// Bicep Application Gateways: a TLS 1.2-only predefined policy, a 2022 policy, and a conditional sslPolicy expression.
+	// AWS CDK programs: SslPolicy.RECOMMENDED_TLS in TypeScript (aws-cdk-lib ^2.278.0) and Python (==2.273.0).
+	TriviaGameCDK     = Pin{"aws-samples/aws-reinvent-trivia-game", "991b98e534cca1e7ac1f2bf0ab93dcd953382e8a"}
+	DatagovmyAI       = Pin{"data-gov-my/datagovmy-ai", "bd545c86cb1797617430bcb2fc4fe703ec42aafa"}
 	MassimoCAppGwAPIM = Pin{"MassimoC/bicep-appgw-apim", "9bc4d2e260c42324ba5f1fe66cb90f6c0924fa17"}
 	WarnerAZ305       = Pin{"timothywarner/az305", "f1dac63440bdff4359294c400acb349c6f12671c"}
 	ACALandingZone    = Pin{"Azure/aca-landing-zone-accelerator", "0bf8fe3ac9a46398c9aeb31808236de3261d3ba6"}

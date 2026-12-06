@@ -76,6 +76,7 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 	ch := &stack.Change{}
 	files := map[string]bool{}
 	var target, old string
+	cdkNote := ""
 
 	if s.unset {
 		old, target = DefaultPolicy, RecommendedPQ
@@ -122,15 +123,31 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 				return nil, err
 			}
 			want := Replacement(l.value)
-			text := want
+			text, written := want, l.value
 			if l.bare {
 				text = fmt.Sprintf("%q", want)
 			}
-			if l.end > len(data) || (!l.bare && string(data[l.start:l.end]) != l.value) {
+			if l.member != "" {
+				m, ok := cdkMembers[want]
+				if !ok {
+					return nil, &stack.Blocked{Reason: fmt.Sprintf("the CDK SslPolicy enum recorded by Pledge has no member for %s, so `SslPolicy.%s` in %s line %d cannot be replaced; set the policy name another way or upgrade aws-cdk-lib", want, l.member, l.file, l.line)}
+				}
+				text, written = m, l.member
+				if pin, ok := findCDKPin(r.Read, r.Files(), l.file); ok && versionLess(pin.version, cdkPQSince) {
+					if pin.exact {
+						return nil, &stack.Blocked{Reason: fmt.Sprintf("`%s` requires aws-cdk-lib %s, and `SslPolicy.%s` first shipped in aws-cdk-lib %s. Raise the requirement to %s or later, then the member can be set; Pledge does not upgrade the library.", pin.file, pin.version, m, cdkPQSince, cdkPQSince)}
+					}
+					cdkNote = fmt.Sprintf("`%s` allows aws-cdk-lib from %s; `SslPolicy.%s` needs %s or later, so the installed release (see the lock file) must be at least %s for the program to compile.", pin.file, pin.version, m, cdkPQSince, cdkPQSince)
+				}
+			}
+			if l.end > len(data) || (!l.bare && string(data[l.start:l.end]) != written) {
 				return nil, fmt.Errorf("aws-lb: %s changed while it was being edited", l.file)
 			}
 			out := append(append(append([]byte{}, data[:l.start]...), text...), data[l.end:]...)
-			if strings.HasSuffix(l.file, ".tf") {
+			if l.member != "" {
+				// A program: the edit swaps one enum member for another,
+				// checked above against the text it replaces.
+			} else if strings.HasSuffix(l.file, ".tf") {
 				_, err = parseHCL(out)
 			} else if strings.HasSuffix(l.file, ".tfvars") {
 				_, err = parseHCLAttrs(out)
@@ -149,6 +166,9 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 				was = "null, so " + DefaultPolicy + " applied"
 			}
 			step := fmt.Sprintf("Set the security policy to `%s` in `%s` line %d (was `%s`).", want, l.file, l.line, was)
+			if l.member != "" {
+				step = fmt.Sprintf("Set the security policy to `SslPolicy.%s` (`%s`) in `%s` line %d (was `SslPolicy.%s`, `%s`). The member needs an aws-cdk-lib release that has it.", text, want, l.file, l.line, l.member, was)
+			}
 			if l.via != "" {
 				step += fmt.Sprintf(" `%s` in `%s` reads it through %s; every other listener that reads it changes too.", s.ep.Name, s.rel, l.via)
 			}
@@ -170,6 +190,9 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 		fmt.Sprintf("AWS post-quantum policies still accept clients that offer only classical P-256 or X25519, and Application Load Balancers do not support custom policies. A listener on %s therefore negotiates X25519MLKEM768 with clients that offer it, but it can never pass tests T4 and T5 of the %s profile, which expect X25519-only and P-256-only clients to be refused.", target, kx.Profile),
 		fmt.Sprintf("%s accepts TLS 1.2 and TLS 1.3 only, with a restricted cipher list. Clients that relied on older protocol versions or ciphers allowed by %s will stop connecting. Pledge has not tested this.", target, strings.TrimPrefix(old, "null, so ")),
 		"The policy name comes from Pledge's list of AWS post-quantum policies (recorded 3 December 2026). Check it against the current AWS documentation before applying.",
+	}
+	if cdkNote != "" {
+		ch.Notes = append(ch.Notes, cdkNote)
 	}
 	if kx.TLS12 == "disable" {
 		ch.Notes = append(ch.Notes, "The policy file disables TLS 1.2, but Pledge's list has no post-quantum policy limited to TLS 1.3, so TLS 1.2 stays enabled on this listener.")

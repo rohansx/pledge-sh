@@ -2,6 +2,7 @@ package aws
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -510,5 +511,100 @@ func TestTerraformCallerOverridesDefault(t *testing.T) {
 	e = detect(t, dir)[0]
 	if !e.Templated || !strings.Contains(e.Attrs["unresolved"], "called from 2 modules") {
 		t.Fatalf("two callers: %+v", e.Attrs)
+	}
+}
+
+// CDK programs: SslPolicy members are read through the enum table, edited
+// to the post-quantum member, and a listener already on one is left. A
+// file that does not import elasticloadbalancingv2 is not read.
+func TestCDKPrograms(t *testing.T) {
+	ts := "import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';\n\nexport class Web extends Stack {\n  constructor() {\n" +
+		"    const https = alb.addListener('HttpsListener', {\n      port: 443,\n      certificates: [cert],\n      sslPolicy: elbv2.SslPolicy.RECOMMENDED_TLS,\n    });\n" +
+		"    alb.addListener('Pq', { port: 8443, certificates: [cert], sslPolicy: elbv2.SslPolicy.TLS13_12_PQ });\n  }\n}\n"
+	py := "from aws_cdk import aws_elasticloadbalancingv2 as elbv2\n\nlistener = alb.add_listener(\n    \"Web\",\n    port=443,\n    certificates=[cert],\n    ssl_policy=elbv2.SslPolicy.FORWARD_SECRECY_TLS12_RES,\n)\n"
+	gosrc := "package main\n\nimport elb \"github.com/aws/aws-cdk-go/awscdk/v2/awselasticloadbalancingv2\"\n\nfunc f() {\n\tlb.AddListener(jsii.String(\"Tls\"), &elb.BaseApplicationListenerProps{\n\t\tSslPolicy: elb.SslPolicy_TLS12,\n\t})\n}\n"
+	dir := writeTree(t, map[string]string{
+		"lib/web.ts": ts, "app/stack.py": py, "go/main.go": gosrc,
+		"other/policy.ts": "export const SslPolicy = { LEGACY: 1 };\nconst x = SslPolicy.LEGACY;\n",
+	})
+	r := repo.Open(dir)
+	eps, err := Stack{}.Detect(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range eps {
+		got = append(got, fmt.Sprintf("%s:%d %s %s %s", e.File, e.Line, e.Name, e.Attrs["policy"], e.Attrs["format"]))
+	}
+	want := []string{
+		"app/stack.py:7 Web ELBSecurityPolicy-FS-1-2-Res-2019-08 cdk",
+		"go/main.go:7 Tls ELBSecurityPolicy-TLS-1-2-2017-01 cdk",
+		"lib/web.ts:8 HttpsListener ELBSecurityPolicy-TLS13-1-2-2021-06 cdk",
+		"lib/web.ts:10 Pq ELBSecurityPolicy-TLS13-1-2-PQ-2025-09 cdk",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("endpoints:\n%s", strings.Join(got, "\n"))
+	}
+	kx, _ := policy.ProfileKX(policy.Aligned)
+	for _, e := range eps {
+		_, err := Stack{}.Fix(r, e, kx, stack.FixContext{})
+		var nc *stack.NoChange
+		if e.Name == "Pq" {
+			if !errors.As(err, &nc) {
+				t.Errorf("Pq: want no change, got %v", err)
+			}
+		} else if err != nil {
+			t.Errorf("%s: %v", e.Name, err)
+		}
+	}
+	for file, want := range map[string]string{
+		"lib/web.ts":   "sslPolicy: elbv2.SslPolicy.TLS13_12_RES_PQ,\n",
+		"app/stack.py": "ssl_policy=elbv2.SslPolicy.TLS13_12_RES_PQ,\n",
+		"go/main.go":   "SslPolicy: elb.SslPolicy_TLS13_12_RES_PQ,\n",
+	} {
+		if !strings.Contains(read(t, dir, file), want) {
+			t.Errorf("%s:\n%s", file, read(t, dir, file))
+		}
+	}
+	if !strings.Contains(read(t, dir, "lib/web.ts"), "elbv2.SslPolicy.TLS13_12_PQ }") {
+		t.Error("the post-quantum listener was edited")
+	}
+}
+
+// The post-quantum SslPolicy members first shipped in aws-cdk-lib 2.245.0
+// (measured in the npm packages: absent from 2.244.0's enums.d.ts, present
+// in 2.245.0's). A program pinned below it is blocked, naming the pin; a
+// caret range that reaches it is edited, with a note to update the lock.
+func TestCDKLibraryPin(t *testing.T) {
+	ts := "import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';\nalb.addListener('L', { port: 443, sslPolicy: elbv2.SslPolicy.RECOMMENDED_TLS });\n"
+	kx, _ := policy.ProfileKX(policy.Aligned)
+	for _, c := range []struct {
+		manifest, file, content string
+		blocked                 string
+	}{
+		{"exact npm", "package.json", `{"dependencies": {"aws-cdk-lib": "2.100.0", "constructs": "^10.0.0"}}`, "aws-cdk-lib 2.100.0"},
+		{"caret npm", "package.json", `{"dependencies": {"aws-cdk-lib": "^2.150.0"}}`, ""},
+		{"python pin", "requirements.txt", "aws-cdk-lib==2.200.1\nconstructs>=10.0.0\n", "aws-cdk-lib 2.200.1"},
+		{"go module", "go.mod", "module x\n\nrequire github.com/aws/aws-cdk-go/awscdk/v2 v2.180.0\n", "aws-cdk-lib 2.180.0"},
+		{"new enough", "package.json", `{"dependencies": {"aws-cdk-lib": "2.250.0"}}`, ""},
+	} {
+		dir := writeTree(t, map[string]string{"infra/lib/web.ts": ts, "infra/" + c.file: c.content})
+		r := repo.Open(dir)
+		eps := detect(t, dir)
+		if len(eps) != 1 {
+			t.Fatalf("%s: %+v", c.manifest, eps)
+		}
+		ch, err := Stack{}.Fix(r, eps[0], kx, stack.FixContext{})
+		var bl *stack.Blocked
+		switch {
+		case c.blocked != "":
+			if !errors.As(err, &bl) || !strings.Contains(bl.Reason, c.blocked) || !strings.Contains(bl.Reason, "2.245.0") {
+				t.Errorf("%s: want a blocker naming %q and 2.245.0, got %v", c.manifest, c.blocked, err)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", c.manifest, err)
+		case c.manifest == "caret npm" && !strings.Contains(strings.Join(ch.Notes, " "), "2.245.0"):
+			t.Errorf("%s: notes %v", c.manifest, ch.Notes)
+		}
 	}
 }
