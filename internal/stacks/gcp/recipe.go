@@ -118,6 +118,20 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 				return nil, &stack.Blocked{Reason: reason, Tried: []string{"read the module's required_providers and lock file", "ran terraform validate on the argument with providers 7.33.0 and 7.34.0"}}
 			}
 		}
+		for _, c := range callerPins(r, s.rel) {
+			if c.constraint == "" {
+				continue
+			}
+			if yes, ok := admits(c.constraint, TFProviderWithPQ); ok && !yes {
+				reason := fmt.Sprintf("This module is called from %s, whose module pins the hashicorp/google provider to `%s` (%s:%d). Terraform plans every module of a configuration with one provider version, so this policy would be planned with that one, and `%s` exists only from provider %s on: terraform validate (Terraform 1.14, run on 5 December 2026) rejects the argument with provider 7.33.0 and accepts it with 7.34.0, so adding it here would stop the configuration from planning.",
+					c.call, c.constraint, c.file, c.line, PQField, TFProviderWithPQ)
+				if c.locked != "" {
+					reason += fmt.Sprintf(" The lock file `%s` holds %s.", c.lockFile, c.locked)
+				}
+				reason += fmt.Sprintf(" Moving the provider is an upgrade with breaking changes of its own, which Pledge does not make; once that pin allows %s, the change is the one line `%s = \"%s\"` in %s.", TFProviderWithPQ, PQField, Enabled, s.ep.Name)
+				return nil, &stack.Blocked{Reason: reason, Tried: []string{"read the required_providers of this module and of the modules that call it", "ran terraform validate on the argument with providers 7.33.0 and 7.34.0"}}
+			}
+		}
 		file = s.rel
 		out = tfhcl.InsertAttr(s.tfData, s.tf, PQField, Enabled, "min_tls_version", "profile", "name")
 		ch.Steps = append(ch.Steps, fmt.Sprintf("Added `%s = \"%s\"` to `%s` in `%s`. The policy did not set it, so Google's default applied.", PQField, Enabled, s.ep.Name, s.rel))

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pledge-dev/pledge/internal/finding"
 	"github.com/pledge-dev/pledge/internal/realrepo"
 	"github.com/pledge-dev/pledge/internal/repo"
 	"github.com/pledge-dev/pledge/internal/stack"
@@ -148,5 +149,42 @@ resource "google_compute_ssl_policy" "unset" {
 	tf("init", "-backend=false", "-input=false")
 	if out := tf("validate", "-no-color"); !strings.Contains(out, "The configuration is valid") {
 		t.Errorf("validate: %s", out)
+	}
+}
+
+// horizon-sdv: the SSL policy's own module pins nothing, but modules/base
+// calls it (source = "../sdv-ssl-policy") and pins hashicorp/google to
+// 7.12.0, so the policy is planned with 7.12.0: blocked, naming the caller.
+func TestCallerPinBlocksTheEdit(t *testing.T) {
+	dir := realrepo.Checkout(t, realrepo.HorizonSDV)
+	var e finding.Endpoint
+	for _, x := range detect(t, dir) {
+		if x.File == "terraform/modules/sdv-ssl-policy/main.tf" {
+			e = x
+		}
+	}
+	_, err := (Stack{}).Fix(repo.Open(dir), e, aligned, stack.FixContext{Baseline: baseline(false, "X25519")})
+	var bl *stack.Blocked
+	if !errors.As(err, &bl) {
+		t.Fatalf("want blocked, got %v", err)
+	}
+	for _, want := range []string{"`7.12.0`", "terraform/modules/base/version.tf:21", "terraform/modules/base/main.tf:432", "7.34.0"} {
+		if !strings.Contains(bl.Reason, want) {
+			t.Errorf("blocker lacks %q: %s", want, bl.Reason)
+		}
+	}
+}
+
+// A caller whose pin admits 7.34.0 does not block, and a module called
+// from nowhere is judged by its own pin alone.
+func TestCallerPinThatAdmits(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"modules/policy/main.tf": "resource \"google_compute_ssl_policy\" \"p\" {\n  name    = \"p\"\n  profile = \"MODERN\"\n}\n",
+		"root/main.tf":           "module \"policy\" {\n  source = \"../modules/policy\"\n}\n",
+		"root/versions.tf":       "terraform {\n  required_providers {\n    google = {\n      source  = \"hashicorp/google\"\n      version = \">= 7.0\"\n    }\n  }\n}\n",
+	})
+	e := detect(t, dir)[0]
+	if _, err := (Stack{}).Fix(repo.Open(dir), e, aligned, stack.FixContext{Baseline: baseline(false, "X25519")}); err != nil {
+		t.Fatal(err)
 	}
 }

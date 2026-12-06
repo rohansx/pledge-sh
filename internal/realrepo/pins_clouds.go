@@ -10,6 +10,7 @@ var (
 	// Google Cloud, Terraform: main.tf declares one SSL policy (MODERN,
 	// TLS_1_2) with no post-quantum setting and one target HTTPS proxy that
 	// references it.
+	HorizonSDV = Pin{"GoogleCloudPlatform/horizon-sdv", "af1fd6fad7b23a2bd83301319f6f2ea39de8fba1"} // sdv-ssl-policy module, called from modules/base, which pins hashicorp/google 7.12.0
 	PiDelivery = Pin{"GoogleCloudPlatform/pi-delivery", "947e3f7682417c118476521f8758104e922252c1"}
 	// Google Cloud, gcloud in a script: kubernetes/create_ssl_policy.sh runs
 	// `gcloud compute ssl-policies create` across continuation lines.

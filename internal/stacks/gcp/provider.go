@@ -184,3 +184,53 @@ func admits(constraint, min string) (yes, ok bool) {
 	}
 	return false, true
 }
+
+// callerPin is the pin of a module that calls the policy's module, directly
+// or through others.
+type callerPin struct {
+	providerPin
+	call string // file:line of the module block that leads here
+}
+
+var moduleSourceRE = regexp.MustCompile(`(?s)\bmodule\s+"[^"]*"\s*\{[^{}]*?\bsource\s*=\s*"(\.{1,2}/[^"]*)"`)
+
+// callerPins reads the pins of every module in the repository that calls
+// the module holding rel through a local source ("../sdv-ssl-policy"),
+// and of their callers in turn. Terraform plans a child module with the one
+// provider version the whole configuration agrees on, so a caller that pins
+// below TFProviderWithPQ holds the child back as well.
+func callerPins(r *repo.Repo, rel string) []callerPin {
+	var tfs []string
+	for _, f := range r.Files() {
+		if strings.HasSuffix(f, ".tf") {
+			tfs = append(tfs, f)
+		}
+	}
+	var out []callerPin
+	seen := map[string]bool{path.Dir(rel): true}
+	queue := []string{path.Dir(rel)}
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		for _, f := range tfs {
+			data, err := r.Read(f)
+			if err != nil || !strings.Contains(string(data), "module") {
+				continue
+			}
+			text := string(data)
+			for _, m := range moduleSourceRE.FindAllStringSubmatchIndex(text, -1) {
+				if path.Clean(path.Join(path.Dir(f), text[m[2]:m[3]])) != dir {
+					continue
+				}
+				cd := path.Dir(f)
+				if seen[cd] {
+					continue
+				}
+				seen[cd] = true
+				queue = append(queue, cd)
+				out = append(out, callerPin{providerPin: readPin(r, f), call: fmt.Sprintf("%s:%d", f, 1+strings.Count(text[:m[2]], "\n"))})
+			}
+		}
+	}
+	return out
+}
