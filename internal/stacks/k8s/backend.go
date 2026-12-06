@@ -564,6 +564,21 @@ func scanBackends(rel string, data []byte) (sites []*site, snippets []*snippetRe
 			object(root)
 		} else if valuesFileRE.MatchString(path.Base(rel)) {
 			sites = append(sites, valuesBackends(doc, rel, root)...)
+		} else if strings.HasPrefix(path.Base(rel), "helmfile") {
+			// helmfile: releases[].values holds file names and inline mappings.
+			if rs := mapPath(root, "releases"); rs != nil && rs.Kind == yaml.SequenceNode {
+				for _, r := range rs.Content {
+					r = deref(r)
+					vs := mapPath(r, "values")
+					if vs == nil || vs.Kind != yaml.SequenceNode {
+						continue
+					}
+					name, ns, chart := scalarText(mapPath(r, "name")), scalarText(mapPath(r, "namespace")), scalarText(mapPath(r, "chart"))
+					for _, v := range vs.Content {
+						sites = append(sites, releaseValues(doc, rel, v, name, ns, "helmfile release", chart)...)
+					}
+				}
+			}
 		}
 		walk(root, func(n *yaml.Node, _ []*yaml.Node) {
 			if n.Kind != yaml.MappingNode {

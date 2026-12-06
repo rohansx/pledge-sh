@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -215,5 +216,46 @@ func TestOldChartControllers(t *testing.T) {
 		"helmfile.yaml": "releases:\n- name: ingress\n  chart: ingress-nginx/ingress-nginx\n  version: 4.5.2\n"})
 	if e := backendEndpoints(t, dir)["pinned"]; e.StackVersion != "1.6.4" || e.LibraryVersion != "3.0" || !e.TLS13 {
 		t.Errorf("%+v", e)
+	}
+}
+
+const helmfileInline = `repositories:
+- name: bjw-s
+  url: https://bjw-s-labs.github.io/helm-charts
+releases:
+- name: web
+  namespace: apps
+  chart: bjw-s/app-template
+  values:
+  - ./values/common.yaml
+  - ingress:
+      main:
+        annotations:
+          nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+- name: dgraph
+  chart: dgraph/dgraph
+  values:
+  - alpha:
+      ingress:
+        annotations:
+          nginx.ingress.kubernetes.io/backend-protocol: GRPC
+`
+
+// helmfile: values written inline in a release are read like a HelmRelease's;
+// a file reference is a string and a GRPC (plain) backend is not TLS. The
+// GRPC shape is darkn3rd/blog_tutorials' dgraph helmfile.
+func TestDetectHelmfileInlineValues(t *testing.T) {
+	dir := writeTree(t, map[string]string{"helmfile.yaml": helmfileInline})
+	got := valuesEndpoints(t, dir)
+	web, ok := got["ingress.main"]
+	if len(got) != 1 || !ok || web.Name != "web ingress.main" || web.Attrs["helm_release"] != "helmfile release web" ||
+		!strings.Contains(web.Attrs["helm_note"], "bjw-s/app-template") {
+		t.Fatalf("%v", got)
+	}
+	// No snippet in the values: blocked, pointing at the helmfile.
+	_, err := (Stack{}).Fix(repo.Open(dir), web, aligned, stack.FixContext{Attempt: 1, Baseline: &harness.Report{}})
+	var bl *stack.Blocked
+	if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "`ingress.main.annotations` in `helmfile.yaml`") {
+		t.Fatalf("%v", err)
 	}
 }

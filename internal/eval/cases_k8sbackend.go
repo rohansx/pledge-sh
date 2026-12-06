@@ -85,6 +85,12 @@ spec:
 			File: "cluster/apps/media/plex/helm-release.yaml", Line: 54, Direction: finding.Outbound,
 			Want: fix.Blocked, WantCode: finding.LibTooOld,
 			Why: "A Flux HelmRelease whose inline values set backend-protocol HTTPS and carry a configuration-snippet, so a route exists. But the repository's ingress-nginx chart is 4.2.3: controller v1.3.0, measured as Alpine 3.16.0, nginx 1.19.10, OpenSSL 1.1.1q, which has no ML-KEM. Blocked on the controller, with no change."},
+		Case{ID: "k8s-backend-seeded-helmfile-inline", Stack: "k8s-ingress", File: "helmfile.yaml", Direction: finding.Outbound,
+			Files: map[string]string{
+				"helmfile.yaml": "releases:\n- name: web\n  chart: bjw-s/app-template\n  values:\n  - ./values/common.yaml\n  - ingress:\n      main:\n        annotations:\n          nginx.ingress.kubernetes.io/backend-protocol: \"HTTPS\"\n- name: dgraph\n  chart: dgraph/dgraph\n  values:\n  - alpha:\n      ingress:\n        annotations:\n          nginx.ingress.kubernetes.io/backend-protocol: GRPC\n",
+			},
+			Want: fix.Blocked,
+			Why:  "Seeded. helmfile inline values with backend-protocol HTTPS and no snippet: an endpoint like a HelmRelease's values, blocked because no annotation sets the groups. The GRPC release (plain h2c, as in darkn3rd/blog_tutorials' dgraph helmfile) is not an endpoint."},
 		Case{ID: "k8s-backend-seeded-helm-values-snippet", Stack: "k8s-ingress", File: "chart/values.yaml", Direction: finding.Outbound,
 			Files: map[string]string{
 				"chart/Chart.yaml":             "apiVersion: v2\nname: app\nversion: 0.1.0\n",
