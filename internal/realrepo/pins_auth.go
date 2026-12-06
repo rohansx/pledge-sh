@@ -34,5 +34,6 @@ var (
 	HasuraBackendPlus  = Pin{"nhost/hasura-backend-plus", "2713d00ddf8480d2ff66cb83f22af8170b142edd"}             // process.env.JWT_ALGORITHM || 'RS256' in a getter, read by a jose module
 	PyAPNs2            = Pin{"Pr0Ger/PyAPNs2", "aac4bd3494670b8090774cb051798cfac5e0ed6a"}                        // PyJWT, ES256 through a constant
 	RestaurantPlatform = Pin{"waiyanphyo-max/Restaurant-Platform", "56d36abfdc37e8bce0addcf4bd0ddf07d0fb386d"}    // Spring Security SignatureAlgorithm.valueOf(@Value("${...:ES256}") field)
+	HelicalInsight     = Pin{"helicalinsight/helicalinsight", "d46bd1a87c2ea7a589e9f2e26f69d202cd849072"}         // jjwt forName(map.get("signing_algorithm")), HS256 in project.properties
 	CserviceAPI        = Pin{"UndernetIRC/cservice-api", "da9cb6b0811fce16e0508dd1d9a9e57d148c796e"}              // Go: typed key service.jwt.signing_method, RS256 in config.yml.example, setDefault("HS256")
 )

@@ -777,6 +777,9 @@ func scanJava(data []byte) []hit {
 }
 
 // javaLibrary is the Java JWT library a source file imports, or "".
+// mapGetters read one configuration value by key.
+var mapGetters = map[string]bool{"get": true, "getProperty": true, "getString": true, "getValue": true, "getConfig": true}
+
 // valuePlaceholderRE reads a Spring @Value placeholder: ${key} or ${key:default}.
 var valuePlaceholderRE = regexp.MustCompile(`^\$\{([^:}]+)(?::([^}]*))?\}$`)
 
@@ -1045,6 +1048,19 @@ func javaCross(java, props map[string][]byte) map[string][]hit {
 			if env && alg != "" {
 				out[rel] = append(out[rel], hit{language: "java", library: reader.r.lib, role: "default", alg: alg, line: line,
 					note: "fallback for " + key, reader: reader.pos})
+				continue
+			}
+			// name = props.get("signing_algorithm"): a lookup by one key;
+			// the key is then matched exactly in property files.
+			if alg == "" && i+6 < len(toks) {
+				for j := i + 2; j+3 < len(toks) && !is(toks[j], tPunct, ";") && j < i+12; j++ {
+					if toks[j].kind == tIdent && mapGetters[toks[j].text] && is(toks[j+1], tPunct, "(") && toks[j+2].kind == tString && is(toks[j+3], tPunct, ")") {
+						if _, ok := valueKeys[propKey(toks[j+2].text)]; !ok {
+							valueKeys[propKey(toks[j+2].text)] = *reader
+						}
+						break
+					}
+				}
 			}
 		}
 	}

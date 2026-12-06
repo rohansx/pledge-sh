@@ -660,3 +660,18 @@ func TestDetectJavaEnvFallbacks(t *testing.T) {
 		"src/main/java/app/Keys.java:9 RS384 java/jjwt default ? | AUTH-JWT-CLASSICAL blocked",
 	})
 }
+
+// helicalinsight's shape: the name a call reads is fetched by key from a
+// properties map, and the key is set in a .properties file.
+func TestDetectJavaMapKeyToProperties(t *testing.T) {
+	_, out := Inventory(repo.Open(realrepo.Checkout(t, realrepo.HelicalInsight)))
+	var got []string
+	for _, e := range out {
+		if e.File == "server/presentation/src/main/resources/project.properties" {
+			got = append(got, fmt.Sprintf("%d %s %s", e.Line, e.Attrs[authreport.AttrAlg], e.Attrs["detail"]))
+		}
+	}
+	if len(got) != 1 || !strings.HasPrefix(got[0], "91 HS256 ") || !strings.Contains(got[0], "TokenProvider.java:138") {
+		t.Fatalf("%v", got)
+	}
+}
