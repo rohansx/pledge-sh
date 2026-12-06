@@ -335,6 +335,56 @@ type site struct {
 // openssl_version).
 var versionTest = regexp.MustCompile(`(?i)\bversion\s*\(|\bis\s+version\b|(version|release|_ver)\w*\b[^%]*?(<=|>=|==|!=|<|>)|(<=|>=|==|!=|<|>)[^%]*?\w*(version|release|_ver)`)
 
+// versionLiteral matches a comparison against a dotted version literal:
+// openssl_lib >= '3.0.2', 2.4 < httpd.
+var versionLiteral = regexp.MustCompile(`(<=|>=|==|!=|<|>)\s*['"]?\d+\.\d+|\d+\.\d+['"]?\s*(<=|>=|==|!=|<|>)`)
+
+var (
+	yamlVarRE = regexp.MustCompile(`^\s*(?:-\s+)?([A-Za-z_]\w*)\s*:\s*(.*\{\{.*)$`)
+	condIdent = regexp.MustCompile(`[A-Za-z_]\w*`)
+)
+
+// versionVars lists the template variables whose definition in the
+// repository's YAML (role defaults and vars, group_vars, set_fact) is
+// itself a version test, with where each is defined.
+func versionVars(r *repo.Repo) map[string]string {
+	out := map[string]string{}
+	for _, rel := range r.Files() {
+		if ext := strings.ToLower(path.Ext(rel)); ext != ".yml" && ext != ".yaml" {
+			continue
+		}
+		data, err := r.Read(rel)
+		if err != nil {
+			continue
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			m := yamlVarRE.FindStringSubmatch(line)
+			if m == nil || (!versionTest.MatchString(m[2]) && !versionLiteral.MatchString(m[2])) {
+				continue
+			}
+			if _, ok := out[m[1]]; !ok {
+				out[m[1]] = fmt.Sprintf("%s:%d", rel, i+1)
+			}
+		}
+	}
+	return out
+}
+
+// testsVersion reports whether a template condition tests a version:
+// directly, against a version literal, or through a variable defined as a
+// version test. It returns what to name in the blocker.
+func testsVersion(cond string, vars map[string]string) (bool, string) {
+	if versionTest.MatchString(cond) || versionLiteral.MatchString(cond) {
+		return true, ""
+	}
+	for _, id := range condIdent.FindAllString(cond, -1) {
+		if at, ok := vars[id]; ok {
+			return true, fmt.Sprintf(" `%s` is defined as a version test at %s.", id, at)
+		}
+	}
+	return false, ""
+}
+
 // armOf describes the arm of the conditional that separates a from b.
 func armOf(a, b *Directive) (AltArm, AltArm) {
 	for _, x := range a.Alt {
@@ -463,15 +513,19 @@ func scan(r *repo.Repo) (*tree, []*site) {
 	// A classical list alone in an arm whose condition tests a version is
 	// gated too: the condition picks hosts by release, and nothing in the
 	// repository says those hosts have ML-KEM.
+	var vars map[string]string
 	for _, s := range sites {
 		if s.d == nil || s.gated != "" || s.ep.Templated || listsHybrid(s.ep) {
 			continue
 		}
 		for _, a := range s.d.Alt {
-			if versionTest.MatchString(a.Cond) {
-				s.gated = fmt.Sprintf("This list is inside a template conditional that tests a version (`%s`, line %d). "+
+			if vars == nil && len(a.Cond) > 0 {
+				vars = versionVars(r)
+			}
+			if ok, via := testsVersion(a.Cond, vars); ok {
+				s.gated = fmt.Sprintf("This list is inside a template conditional that tests a version (`%s`, line %d).%s "+
 					"The condition selects hosts by release, and on a release whose OpenSSL has no ML-KEM a hybrid group stops httpd. "+
-					"Nothing in the repository says the hosts this arm renders for can take the hybrid, so the list is left as it is.", a.Cond, a.Line)
+					"Nothing in the repository says the hosts this arm renders for can take the hybrid, so the list is left as it is.", a.Cond, a.Line, via)
 				break
 			}
 		}

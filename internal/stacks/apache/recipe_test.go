@@ -341,3 +341,39 @@ func TestArmUsesItsOwnSSLProtocol(t *testing.T) {
 		t.Fatalf("the protocol edit must land in the legacy arm only:\n%s", got)
 	}
 }
+
+// A version test hidden behind a name: a comparison against a dotted
+// version literal, or a variable whose definition in the repository's
+// YAML (role defaults, vars, set_fact) is itself a version test. A
+// variable defined as a plain boolean leaves the list fixable.
+func TestVersionTestBehindVariable(t *testing.T) {
+	arm := func(cond string) string {
+		return "<IfModule ssl_module>\n    SSLProtocol -all +TLSv1.2 +TLSv1.3\n{% if " + cond + " %}\n    SSLOpenSSLConfCmd Curves X25519:prime256v1\n{% endif %}\n</IfModule>\n"
+	}
+	for _, c := range []struct {
+		name, cond, defaults, want string
+	}{
+		{"literal", "openssl_lib >= '3.0.2'", "", "openssl_lib >= '3.0.2'"},
+		{"defaults", "el9_host", "el9_host: \"{{ ansible_distribution_major_version is version('9', '==') }}\"\nhttpd_port: 443\n", "roles/web/defaults/main.yml:1"},
+		{"plain", "use_curves", "use_curves: true\n", ""},
+	} {
+		files := map[string]string{"roles/web/templates/tls.conf.j2": arm(c.cond)}
+		if c.defaults != "" {
+			files["roles/web/defaults/main.yml"] = c.defaults
+		}
+		dir := writeTree(t, files)
+		r := repo.Open(dir)
+		eps, err := Stack{}.Detect(r)
+		if err != nil || len(eps) != 1 {
+			t.Fatalf("%s: %v %+v", c.name, err, eps)
+		}
+		_, err = (Stack{}).Fix(r, eps[0], kxFor(t, policy.Aligned), stack.FixContext{})
+		var bl *stack.Blocked
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: want fixable, got %v", c.name, err)
+		case c.want != "" && (!errors.As(err, &bl) || !strings.Contains(bl.Reason, c.want)):
+			t.Errorf("%s: want a blocker naming %q, got %v", c.name, c.want, err)
+		}
+	}
+}
