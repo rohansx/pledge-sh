@@ -28,6 +28,10 @@ var (
 	// Azure, Terraform: main.tf sets AppGwSslPolicy20220101 (TLS 1.2 and 1.3)
 	// on a gateway whose TLS listeners an ingress controller adds later.
 	AKSArgo = Pin{"24may/aks-argo", "663a11d042efd1880a6c1377acf605930f113ea4"}
+	// Bicep Application Gateways: a TLS 1.2-only predefined policy, a 2022 policy, and a conditional sslPolicy expression.
+	MassimoCAppGwAPIM = Pin{"MassimoC/bicep-appgw-apim", "9bc4d2e260c42324ba5f1fe66cb90f6c0924fa17"}
+	WarnerAZ305       = Pin{"timothywarner/az305", "f1dac63440bdff4359294c400acb349c6f12671c"}
+	ACALandingZone    = Pin{"Azure/aca-landing-zone-accelerator", "0bf8fe3ac9a46398c9aeb31808236de3261d3ba6"}
 	// Azure, Terraform: a module whose ssl_policy is a dynamic block filled
 	// from an object variable by conditional expressions.
 	HMCTSApplicationGateway = Pin{"hmcts/terraform-module-applicationgateway", "414f1e883b88ee51cdff5d7f63aa21c42d5129f5"}

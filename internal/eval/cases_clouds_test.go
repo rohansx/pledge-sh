@@ -34,7 +34,7 @@ func TestCloudCases(t *testing.T) {
 			t.Errorf("%s: %s (got %s, finding %s): %s", c.ID, r.Verdict, r.Got, r.Code, r.Detail)
 		}
 	}
-	if n != 10 {
-		t.Errorf("%d cloud cases, expected 10", n)
+	if n != 13 {
+		t.Errorf("%d cloud cases, expected 13", n)
 	}
 }

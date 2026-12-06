@@ -319,3 +319,55 @@ func TestRig(t *testing.T) {
 		t.Fatalf("%v %+v", err, rigs)
 	}
 }
+
+// Bicep: an applicationGateways resource's sslPolicy, read like ARM.
+// MassimoC/bicep-appgw-apim pins AppGwSslPolicy20170401S (TLS 1.2 only),
+// timothywarner/az305 AppGwSslPolicy20220101S, and the ACA landing zone
+// builds sslPolicy from a conditional expression, which is not traced.
+func TestDetectBicepReal(t *testing.T) {
+	for _, c := range []struct {
+		pin  realrepo.Pin
+		file string
+		want string
+	}{
+		{realrepo.MassimoCAppGwAPIM, "src/bicep/04appgw.bicep", "src/bicep/04appgw.bicep:88 Microsoft.Network/applicationGateways appgw [AppGwSslPolicy20170401S] tls13=no\n"},
+		{realrepo.WarnerAZ305, "infra/application-gateway-waf.bicep", "infra/application-gateway-waf.bicep:364 Microsoft.Network/applicationGateways applicationGateway [AppGwSslPolicy20220101S] tls13=yes\n"},
+		{realrepo.ACALandingZone, "scenarios/shared/bicep/network/application-gateway.bicep", "scenarios/shared/bicep/network/application-gateway.bicep:289 Microsoft.Network/applicationGateways applicationGateway [?] tls13=unknown\n"},
+	} {
+		var got []finding.Endpoint
+		for _, e := range detect(t, realrepo.Checkout(t, c.pin)) {
+			if e.File == c.file {
+				got = append(got, e)
+			}
+		}
+		if d := describe(got); d != c.want {
+			t.Errorf("%s:\n%s", c.pin.Repo, d)
+		}
+		for _, e := range got {
+			if e.Attrs["format"] != "bicep" {
+				t.Errorf("%+v", e)
+			}
+		}
+	}
+}
+
+// Seeded Bicep: a policy name from a param default and a type from a var,
+// a gateway with HTTPS listeners and no sslPolicy (the API version names
+// the default), an existing resource (not ours), and a gateway with no TLS.
+func TestDetectBicepSeeded(t *testing.T) {
+	const bicep = "param policy string = 'AppGwSslPolicy20170401'\nvar kind = 'Predefined'\n\n" +
+		"resource edge 'Microsoft.Network/applicationGateways@2021-05-01' = {\n  name: 'edge-gw'\n  properties: {\n" +
+		"    sslPolicy: {\n      policyType: kind\n      policyName: policy\n    }\n  }\n}\n\n" +
+		"resource plain 'Microsoft.Network/applicationGateways@2023-09-01' = {\n  name: 'plain'\n  properties: {\n    httpListeners: [\n      {\n        name: 'l'\n        properties: {\n          protocol: 'Https'\n        }\n      }\n    ]\n  }\n}\n\n" +
+		"resource old 'Microsoft.Network/applicationGateways@2023-09-01' existing = {\n  name: 'old'\n}\n\n" +
+		"resource http 'Microsoft.Network/applicationGateways@2023-09-01' = {\n  name: 'http'\n  properties: {\n    httpListeners: [\n      {\n        properties: {\n          protocol: 'Http'\n        }\n      }\n    ]\n  }\n}\n"
+	eps := detect(t, writeTree(t, map[string]string{"infra/main.bicep": bicep}))
+	want := "infra/main.bicep:1 Microsoft.Network/applicationGateways edge-gw [AppGwSslPolicy20170401] tls13=no\n" +
+		"infra/main.bicep:14 Microsoft.Network/applicationGateways plain [default] tls13=yes\n"
+	if got := describe(eps); got != want {
+		t.Fatalf("endpoints:\n%s", got)
+	}
+	for _, e := range eps {
+		honest(t, e)
+	}
+}

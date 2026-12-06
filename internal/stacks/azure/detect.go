@@ -390,11 +390,15 @@ func (s *site) finish() {
 func scan(r *repo.Repo) []*site {
 	sites := scanTerraform(r)
 	for _, rel := range r.Files() {
-		if !strings.HasSuffix(rel, ".json") {
-			continue
-		}
-		if data, err := r.Read(rel); err == nil {
-			sites = append(sites, scanARM(rel, data)...)
+		switch {
+		case strings.HasSuffix(rel, ".json"):
+			if data, err := r.Read(rel); err == nil {
+				sites = append(sites, scanARM(rel, data)...)
+			}
+		case strings.HasSuffix(rel, ".bicep"):
+			if data, err := r.Read(rel); err == nil {
+				sites = append(sites, scanBicep(rel, data)...)
+			}
 		}
 	}
 	for _, s := range sites {
