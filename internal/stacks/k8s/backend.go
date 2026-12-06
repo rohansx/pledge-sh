@@ -511,9 +511,22 @@ func scanBackends(rel string, data []byte) (sites []*site, snippets []*snippetRe
 		!controllerImageRE.MatchString(text) {
 		return nil, nil, nil
 	}
-	doc, err := parseYAML(data)
+	parse := parseYAML
+	templated := isChartTemplate(rel, data)
+	if templated {
+		parse = parseTemplate
+	}
+	doc, err := parse(data)
 	if err != nil {
 		return nil, nil, nil
+	}
+	if templated {
+		defer func() {
+			for _, s := range sites {
+				s.ep.Attrs["helm_template"] = "true"
+				s.ep.Attrs["helm_note"] = "This Ingress is Helm template text: it was read with its template actions masked, so what they render (names, conditions, annotations added from values) was not evaluated, and the chart was not rendered."
+			}
+		}()
 	}
 	var object func(obj *yaml.Node)
 	object = func(obj *yaml.Node) {
@@ -848,10 +861,14 @@ func editBackend(r *repo.Repo, id string, fn func(s *site) (rel string, doc *ydo
 	if err != nil {
 		return false, fmt.Errorf("k8s-ingress: %s: %w", rel, err)
 	}
-	if out == nil || string(out) == string(doc.data) {
+	if out == nil || string(out) == string(doc.data) || (doc.orig != nil && string(out) == string(doc.orig)) {
 		return false, nil
 	}
-	if _, err := parseYAML(out); err != nil {
+	check := out
+	if doc.orig != nil {
+		check = maskTemplate(out)
+	}
+	if _, err := parseYAML(check); err != nil {
 		return false, fmt.Errorf("k8s-ingress: edit to %s produced invalid YAML: %w", rel, err)
 	}
 	return true, r.Write(rel, out)

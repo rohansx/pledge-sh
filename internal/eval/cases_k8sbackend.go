@@ -173,6 +173,10 @@ spec:
 			},
 			Want: fix.Blocked, WantCode: finding.LibTooOld,
 			Why: "Seeded. The same snippet, but controller v1.12.1 is built on Alpine 3.21 with OpenSSL 3.3: no setting can make it offer the hybrid. Blocked, naming the releases built with OpenSSL 3.5."},
+		Case{ID: "k8s-backend-hcl-template-text", Stack: "k8s-ingress", Pin: pin(realrepo.HCLUnoChart),
+			File: "helm_charts/hcl-uno-chart/charts/hcl-uno-engine-chart/templates/ingress.yaml", Line: 24, Direction: finding.Outbound,
+			Want: fix.Blocked, WantCode: finding.ProfileMismatch,
+			Why: "An Ingress written as Helm template text, backend-protocol HTTPS literal, no snippet; read with template actions masked (missed before 6 December 2026). No controller release is named, so stock nginx with OpenSSL 3.5 is tested: its default list is not the profile's, and no annotation sets the groups. Blocked."},
 		Case{ID: "k8s-backend-seeded-0x-controller", Stack: "k8s-ingress", File: "k8s/api.yaml", Direction: finding.Outbound,
 			Files: map[string]string{
 				"k8s/api.yaml":        backendIngress,

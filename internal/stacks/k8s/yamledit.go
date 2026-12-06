@@ -21,6 +21,7 @@ import (
 // ydoc is a parsed YAML (or JSON) stream with the offsets needed for edits.
 type ydoc struct {
 	data  []byte
+	orig  []byte       // the file before maskTemplate, or nil
 	lines []int        // byte offset of the start of each line
 	docs  []*yaml.Node // one DocumentNode per document in the stream
 }
@@ -236,10 +237,72 @@ func (d *ydoc) flowEnd(o int) (int, bool) {
 
 // splice returns the data with [start,end) replaced by text.
 func (d *ydoc) splice(start, end int, text string) []byte {
-	out := make([]byte, 0, len(d.data)+len(text))
-	out = append(out, d.data[:start]...)
+	src := d.data
+	if d.orig != nil {
+		src = d.orig // write the template text, not its mask
+	}
+	out := make([]byte, 0, len(src)+len(text))
+	out = append(out, src[:start]...)
 	out = append(out, text...)
-	return append(out, d.data[end:]...)
+	return append(out, src[end:]...)
+}
+
+// isChartTemplate reports whether a file is Helm template text: under a
+// templates directory, with template actions in it.
+func isChartTemplate(rel string, data []byte) bool {
+	return (strings.HasPrefix(rel, "templates/") || strings.Contains(rel, "/templates/")) && bytes.Contains(data, []byte("{{"))
+}
+
+// maskTemplate hides Helm template actions so the text parses as YAML,
+// keeping every byte offset and line: an action alone on its line becomes a
+// comment, and one inside a line becomes as many x's. What the template
+// would render there is not known; the YAML around it is.
+func maskTemplate(data []byte) []byte {
+	out := append([]byte(nil), data...)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] != '{' || out[i+1] != '{' {
+			continue
+		}
+		end := bytes.Index(out[i:], []byte("}}"))
+		if end < 0 {
+			break
+		}
+		end += i + 2
+		ls := bytes.LastIndexByte(out[:i], '\n') + 1
+		le := bytes.IndexByte(out[end:], '\n')
+		if le < 0 {
+			le = len(out)
+		} else {
+			le += end
+		}
+		alone := len(bytes.TrimSpace(out[ls:i])) == 0 && len(bytes.TrimSpace(out[end:le])) == 0
+		for j := i; j < end; j++ {
+			if out[j] == '\n' {
+				continue
+			}
+			switch {
+			case alone && j == i:
+				out[j] = '#'
+			case alone:
+				out[j] = ' '
+			default:
+				out[j] = 'x'
+			}
+		}
+		i = end - 1
+	}
+	return out
+}
+
+// parseTemplate parses Helm template text through maskTemplate; edits are
+// spliced into the original text.
+func parseTemplate(data []byte) (*ydoc, error) {
+	d, err := parseYAML(maskTemplate(data))
+	if err != nil {
+		return nil, err
+	}
+	d.orig = data
+	return d, nil
 }
 
 // setScalar replaces a scalar's content, keeping its quoting.

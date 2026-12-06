@@ -2,6 +2,9 @@ package k8s
 
 import (
 	"errors"
+	"fmt"
+	"path"
+	"sort"
 	"strings"
 	"testing"
 
@@ -257,5 +260,73 @@ func TestDetectHelmfileInlineValues(t *testing.T) {
 	var bl *stack.Blocked
 	if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "`ingress.main.annotations` in `helmfile.yaml`") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// HCL's orchestrator chart writes its Ingress as Helm template text, with
+// backend-protocol HTTPS literal in the annotations. The template is read
+// with its directives masked (same length, so offsets hold).
+func TestDetectTemplateTextIngress(t *testing.T) {
+	dir := realrepo.Checkout(t, realrepo.HCLUnoChart)
+	var got []string
+	for _, e := range detect(t, dir) {
+		if e.Attrs["kind"] == KindNginxBackend && strings.Contains(e.File, "hcl-uno-engine-chart/templates/") {
+			got = append(got, fmt.Sprintf("%s:%d %s", path.Base(e.File), e.Line, e.Attrs["helm_template"]))
+		}
+	}
+	sort.Strings(got)
+	want := []string{"ingress-tenantmanager.yaml:24 true", "ingress.yaml:24 true"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestMaskTemplate(t *testing.T) {
+	in := "{{- if .Values.x }}\nmetadata:\n  name: {{ .Release.Name }}-ing\n  labels:\n{{ include \"l\" . | indent 4 }}\n  annotations:\n    a: \"{{ .Values.y }}\"\n{{- end }}\n"
+	out := maskTemplate([]byte(in))
+	if len(out) != len(in) || strings.Count(string(out), "\n") != strings.Count(in, "\n") || strings.Contains(string(out), "{{") {
+		t.Fatalf("%q", out)
+	}
+	if _, err := parseYAML(out); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+const templateIngress = `{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-web
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      more_set_headers "X-Release: {{ .Release.Name }}";
+{{- range $k, $v := .Values.ingress.annotations }}
+    {{ $k }}: {{ $v | quote }}
+{{- end }}
+spec:
+  defaultBackend:
+    service: {name: {{ .Release.Name }}-web, port: {number: 443}}
+{{- end }}
+`
+
+// A snippet in template text is edited in the template itself, and the
+// template actions around it are kept.
+func TestFixTemplateTextIngress(t *testing.T) {
+	dir := writeTree(t, map[string]string{"chart/Chart.yaml": "apiVersion: v2\nname: web\nversion: 0.1.0\n", "chart/templates/ingress.yaml": templateIngress})
+	var ep finding.Endpoint
+	for _, e := range detect(t, dir) {
+		if e.Attrs["kind"] == KindNginxBackend {
+			ep = e
+		}
+	}
+	if ep.Attrs["helm_template"] != "true" || ep.Line != 7 {
+		t.Fatalf("%+v", ep)
+	}
+	if _, err := (Stack{}).Fix(repo.Open(dir), ep, aligned, stack.FixContext{Attempt: 1, Baseline: &harness.Report{}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := changed(templateIngress, read(t, dir, "chart/templates/ingress.yaml")); got != "+      proxy_ssl_conf_command Groups X25519MLKEM768/secp384r1;\n" {
+		t.Errorf("diff:\n%s", got)
 	}
 }
