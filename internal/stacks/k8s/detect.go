@@ -52,9 +52,13 @@ var controllerImageRE = regexp.MustCompile(`(?:ingress-nginx/controller(?:-chroo
 // controllerLibrary returns the OpenSSL version a controller release ships,
 // when Pledge knows it.
 //
-// Source: release 0.x images were built on Alpine 3.1x with OpenSSL 1.1.1
-// (kubernetes/ingress-nginx changelogs, from memory; no 0.x image was
-// pulled). 1.x releases come from controllerBuilds, measured on the
+// 0.x: every registry.k8s.io image from v0.34.1 to v0.49.3 sampled
+// (v0.34.1, 0.35.0, 0.40.2, 0.41.2, 0.43.0, 0.44.0, 0.45.0, 0.46.0, 0.47.0,
+// 0.48.1, 0.49.3) runs OpenSSL 1.1.1g to 1.1.1l on Alpine 3.11 to 3.14,
+// measured 6 December 2026. Older 0.x images are published only on quay.io,
+// which this environment cannot reach; they predate OpenSSL 3 by years, so
+// they are recorded as 1.1.1 too, with a note (oldControllerNote) that they
+// were not measured. 1.x releases come from controllerBuilds, measured on the
 // published images; a release not in that table is left empty.
 func controllerLibrary(version, image string) string {
 	if strings.HasPrefix(version, "0.") {
@@ -64,6 +68,14 @@ func controllerLibrary(version, image string) string {
 		return b.openssl
 	}
 	return ""
+}
+
+// oldControllerNote says how a 0.x release's OpenSSL is known.
+func oldControllerNote(version string) string {
+	if !versionLess(version, "0.34.1") {
+		return "OpenSSL 1.1.1 (v0.34.1 to v0.49.3 measured: 1.1.1g to 1.1.1l)"
+	}
+	return "OpenSSL 1.1.1 or older (releases before v0.34.1 were not measured; they are only on quay.io)"
 }
 
 // upstreamImage reports whether an image reference names the controller

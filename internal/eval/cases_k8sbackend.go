@@ -173,6 +173,13 @@ spec:
 			},
 			Want: fix.Blocked, WantCode: finding.LibTooOld,
 			Why: "Seeded. The same snippet, but controller v1.12.1 is built on Alpine 3.21 with OpenSSL 3.3: no setting can make it offer the hybrid. Blocked, naming the releases built with OpenSSL 3.5."},
+		Case{ID: "k8s-backend-seeded-0x-controller", Stack: "k8s-ingress", File: "k8s/api.yaml", Direction: finding.Outbound,
+			Files: map[string]string{
+				"k8s/api.yaml":        backendIngress,
+				"k8s/controller.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: ingress-nginx-controller}\nspec:\n  template:\n    spec:\n      containers:\n      - name: controller\n        image: registry.k8s.io/ingress-nginx/controller:v0.47.0\n",
+			},
+			Want: fix.Blocked, WantCode: finding.LibTooOld,
+			Why: "Seeded. The snippet case behind a retired 0.x controller, v0.47.0 (OpenSSL 1.1.1k, measured). Until 6 December 2026 a 0.x release gave a backend no library version, so the snippet was edited for a controller that cannot offer the hybrid."},
 		Case{ID: "k8s-backend-seeded-grpcs", Stack: "k8s-ingress", File: "k8s/grpc.yaml", Direction: finding.Outbound,
 			Files: map[string]string{"k8s/grpc.yaml": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: grpc\n  annotations:\n    nginx.ingress.kubernetes.io/backend-protocol: \"GRPCS\"\nspec:\n  defaultBackend:\n    service: {name: grpc, port: {number: 443}}\n"},
 			Want:  fix.Blocked,

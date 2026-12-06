@@ -256,6 +256,14 @@ func TestFixIngressBackend(t *testing.T) {
 	if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "OpenSSL 3.3") || !strings.Contains(bl.Reason, "v1.13.0 onwards") {
 		t.Errorf("old controller: %v", err)
 	}
+	// A 0.x controller (OpenSSL 1.1.1, measured on v0.34.1 to v0.49.3), and
+	// one older than the measured range (only on quay.io).
+	for _, img := range []string{"registry.k8s.io/ingress-nginx/controller:v0.47.0", "quay.io/kubernetes-ingress-controller/nginx-ingress-controller:0.26.1"} {
+		_, _, err = backendFix(t, map[string]string{"k8s/ing.yaml": backendIngresses, "d.yaml": "containers:\n- image: " + img + "\n"}, "pinned", aligned)
+		if !errors.As(err, &bl) || !strings.Contains(bl.Reason, "OpenSSL 1.1.1") || !strings.Contains(bl.Reason, "v1.13.0 onwards") || strings.Contains(bl.Reason, ", ;") {
+			t.Errorf("%s: %v", img, err)
+		}
+	}
 }
 
 func TestIngressBackendRig(t *testing.T) {

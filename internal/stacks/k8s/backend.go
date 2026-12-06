@@ -649,6 +649,10 @@ func attachBackends(sites []*site, snippets []*snippetRef, versions []versionRef
 				nb.build = &b
 				ep.LibraryVersion = b.openssl
 				ep.Attrs["controller_build"] = fmt.Sprintf("Alpine %s, nginx %s, OpenSSL %s", b.alpine, b.nginx, b.openssl)
+			} else if strings.HasPrefix(nb.version.version, "0.") {
+				// Retired 0.x releases: no rig image, but the library is known.
+				ep.LibraryVersion = controllerLibrary(nb.version.version, nb.version.text)
+				ep.Attrs["controller_build"] = "a retired 0.x release, " + oldControllerNote(nb.version.version)
 			}
 		}
 		if ep.LibraryVersion == "" {
