@@ -227,3 +227,59 @@ func TestEngineFixesSzinnBackendTLSPolicy(t *testing.T) {
 		t.Errorf("rig notes: %v", out.RigNotes)
 	}
 }
+
+// Three EnvoyProxies, each named by its own Gateway's
+// spec.infrastructure.parametersRef. The policy's Service is routed by an
+// HTTPRoute whose parent is one Gateway, so that Gateway's EnvoyProxy is the
+// one that dials it.
+func TestPolicyFollowsRouteToGateway(t *testing.T) {
+	proxy := func(name, curve string) string {
+		return "apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyProxy\nmetadata:\n  name: " + name + "\n  namespace: network\nspec:\n  backendTLS:\n    ecdhCurves: [" + curve + "]\n"
+	}
+	gw := func(name string) string {
+		return "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: " + name + "\n  namespace: network\nspec:\n  gatewayClassName: envoy\n  infrastructure:\n    parametersRef:\n      group: gateway.envoyproxy.io\n      kind: EnvoyProxy\n      name: " + name + "\n  listeners: []\n"
+	}
+	route := func(parents ...string) string {
+		s := "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: api\n  namespace: apps\nspec:\n  parentRefs:\n"
+		for _, p := range parents {
+			s += "  - name: " + p + "\n    namespace: network\n"
+		}
+		return s + "  rules:\n  - backendRefs:\n    - name: api\n      port: 443\n"
+	}
+	files := map[string]string{
+		"gw/class.yaml":    "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata:\n  name: envoy\nspec:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\n",
+		"gw/proxies.yaml":  proxy("internal", "X25519") + "---\n" + proxy("external", "P-256") + "---\n" + proxy("tunnel", "P-384"),
+		"gw/gateways.yaml": gw("internal") + "---\n" + gw("external") + "---\n" + gw("tunnel"),
+		"apps/route.yaml":  route("external"),
+		"apps/policy.yaml": backendPolicy,
+	}
+	_, e := policyEndpoint(t, files)
+	if e.GroupsRaw != "P-256" || !strings.Contains(e.Attrs["settings"], "EnvoyProxy network/external") || !strings.Contains(e.Attrs["route"], "HTTPRoute apps/api") {
+		t.Fatalf("one gateway: %+v", e)
+	}
+	// Routed through two Gateways: several, and the blocker names both.
+	files["apps/route.yaml"] = route("internal", "external")
+	_, e = policyEndpoint(t, files)
+	if !strings.Contains(e.Attrs["settings"], "network/internal") || !strings.Contains(e.Attrs["settings"], "network/external") || strings.Contains(e.Attrs["settings"], "tunnel") ||
+		!strings.Contains(e.Attrs["settings"], "HTTPRoute apps/api") {
+		t.Fatalf("two gateways: %v", e.Attrs["settings"])
+	}
+}
+
+// m00nwtchr/homelab-cluster: the kube-apiserver policy's Service is routed
+// through the internal and external Gateways, so two of the three
+// EnvoyProxies apply.
+func TestPolicyRoutesM00nwtchr(t *testing.T) {
+	dir := realrepo.Checkout(t, realrepo.M00nwtchrHomelab)
+	for _, e := range detect(t, dir) {
+		if e.Attrs["kind"] != KindPolicyBackend || e.Name != "kube-api-upstream-tls" {
+			continue
+		}
+		st := e.Attrs["settings"]
+		if !strings.Contains(st, "/internal") || !strings.Contains(st, "/external") || strings.Contains(st, "tunnel") || !strings.Contains(st, "kube-apiserver-route") {
+			t.Fatalf("%s", st)
+		}
+		return
+	}
+	t.Fatal("no kube-api-upstream-tls endpoint")
+}

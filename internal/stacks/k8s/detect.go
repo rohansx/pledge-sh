@@ -352,6 +352,7 @@ func scan(r *repo.Repo) []*site {
 	var proxies []proxyRef
 	var refs []string
 	var egRefs []egRef
+	var graph gwGraph
 	eg := false
 	for _, rel := range r.Files() {
 		if strings.HasSuffix(rel, ".sh") {
@@ -375,6 +376,7 @@ func scan(r *repo.Repo) []*site {
 		snippets = append(snippets, sn...)
 		versions = append(versions, v...)
 		egRefs = append(egRefs, scanGatewayVersions(rel, data)...)
+		scanGatewayGraph(&graph, data)
 		p, px, rf, e := scanPolicies(rel, data)
 		pols, proxies, refs, eg = append(pols, p...), append(proxies, px...), append(refs, rf...), eg || e
 	}
@@ -426,7 +428,7 @@ func scan(r *repo.Repo) []*site {
 		}
 	}
 	sites = append(sites, backends...)
-	sites = append(sites, policySites(pols, proxies, refs, eg)...)
+	sites = append(sites, policySites(pols, proxies, refs, eg, &graph)...)
 	attachGateway(sites, egRefs)
 	attachEnvoyImages(sites, proxies)
 	sort.SliceStable(sites, func(i, j int) bool {

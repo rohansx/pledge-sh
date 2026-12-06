@@ -19,6 +19,7 @@ package k8s
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -39,6 +40,107 @@ type policyRef struct {
 	doc      *ydoc
 	name, ns string
 	line     int
+	services []string // the Services spec.targetRefs names
+}
+
+// gwGraph is what routes a Service to an EnvoyProxy: Gateways that name an
+// EnvoyProxy in spec.infrastructure.parametersRef, and the routes whose
+// backendRefs and parentRefs connect Services to Gateways. Names are
+// matched without namespaces.
+type gwGraph struct {
+	gateways map[string]string // Gateway name -> EnvoyProxy name
+	routes   []routeRef
+}
+
+type routeRef struct {
+	kind, ns, name    string
+	parents, backends []string
+}
+
+var routeKinds = map[string]bool{"HTTPRoute": true, "GRPCRoute": true, "TLSRoute": true, "TCPRoute": true, "UDPRoute": true}
+
+// scanGatewayGraph adds one file's Gateways and routes to g.
+func scanGatewayGraph(g *gwGraph, data []byte) {
+	if !strings.Contains(string(data), "gateway.networking.k8s.io") {
+		return
+	}
+	doc, err := parseYAML(data)
+	if err != nil {
+		return
+	}
+	for _, root := range doc.roots() {
+		if root.Kind != yaml.MappingNode || !strings.HasPrefix(scalarText(mapPath(root, "apiVersion")), "gateway.networking.k8s.io/") {
+			continue
+		}
+		kind, name, ns := scalarText(mapPath(root, "kind")), scalarText(mapPath(root, "metadata", "name")), scalarText(mapPath(root, "metadata", "namespace"))
+		switch {
+		case kind == "Gateway":
+			if pr := mapPath(root, "spec", "infrastructure", "parametersRef"); scalarText(mapPath(pr, "kind")) == "EnvoyProxy" {
+				if g.gateways == nil {
+					g.gateways = map[string]string{}
+				}
+				g.gateways[name] = scalarText(mapPath(pr, "name"))
+			}
+		case routeKinds[kind]:
+			r := routeRef{kind: kind, ns: ns, name: name}
+			if prs := mapPath(root, "spec", "parentRefs"); prs != nil {
+				for _, pr := range prs.Content {
+					if k := scalarText(mapPath(deref(pr), "kind")); k == "" || k == "Gateway" {
+						r.parents = append(r.parents, scalarText(mapPath(deref(pr), "name")))
+					}
+				}
+			}
+			if rules := mapPath(root, "spec", "rules"); rules != nil {
+				for _, rule := range rules.Content {
+					if brs := mapPath(deref(rule), "backendRefs"); brs != nil {
+						for _, br := range brs.Content {
+							if k := scalarText(mapPath(deref(br), "kind")); k == "" || k == "Service" {
+								r.backends = append(r.backends, scalarText(mapPath(deref(br), "name")))
+							}
+						}
+					}
+				}
+			}
+			g.routes = append(g.routes, r)
+		}
+	}
+}
+
+// routedProxies follows a policy's Services through the routes to their
+// Gateways and the EnvoyProxies those name. It returns the EnvoyProxy names
+// and a description of the path, or nothing when a route's Gateway names no
+// EnvoyProxy or no route reaches the Services.
+func (g *gwGraph) routedProxies(p policyRef) (names map[string]bool, why string) {
+	if g == nil || len(p.services) == 0 {
+		return nil, ""
+	}
+	svc := map[string]bool{}
+	for _, s := range p.services {
+		svc[s] = true
+	}
+	names = map[string]bool{}
+	var parts []string
+	for _, r := range g.routes {
+		hit := false
+		for _, b := range r.backends {
+			hit = hit || svc[b]
+		}
+		if !hit {
+			continue
+		}
+		for _, parent := range r.parents {
+			px, ok := g.gateways[parent]
+			if !ok {
+				return nil, "" // a Gateway whose EnvoyProxy is not known: not followed
+			}
+			names[px] = true
+			parts = append(parts, fmt.Sprintf("%s %s/%s through Gateway %s (EnvoyProxy %s)", r.kind, r.ns, r.name, parent, px))
+		}
+	}
+	if len(names) == 0 {
+		return nil, ""
+	}
+	return names, "routed by " + strings.Join(parts, "; ")
 }
 
 type proxyRef struct {
@@ -85,7 +187,17 @@ func scanPolicies(rel string, data []byte) (pols []policyRef, proxies []proxyRef
 				}
 			}
 		case kind == "BackendTLSPolicy" && strings.HasPrefix(api, "gateway.networking.k8s.io/"):
-			pols = append(pols, policyRef{rel: rel, doc: doc, name: name, ns: ns, line: kk.Line})
+			pr := policyRef{rel: rel, doc: doc, name: name, ns: ns, line: kk.Line}
+			targets := []*yaml.Node{mapPath(obj, "spec", "targetRef")}
+			if l := mapPath(obj, "spec", "targetRefs"); l != nil {
+				targets = append(targets, l.Content...)
+			}
+			for _, t := range targets {
+				if t = deref(t); t != nil && scalarText(mapPath(t, "kind")) == "Service" {
+					pr.services = append(pr.services, scalarText(mapPath(t, "name")))
+				}
+			}
+			pols = append(pols, pr)
 		case kind == "GatewayClass" && strings.HasPrefix(api, "gateway.networking.k8s.io/"):
 			if strings.HasPrefix(scalarText(mapPath(obj, "spec", "controllerName")), egControllerPrefix) {
 				eg = true
@@ -122,10 +234,14 @@ func scanPolicies(rel string, data []byte) (pols []policyRef, proxies []proxyRef
 // policy: those an Envoy Gateway GatewayClass names in parametersRef, when
 // any does, and then, among several, those sharing the most leading
 // directories with the policy's file (one tree per cluster is common).
-func proxiesFor(p policyRef, proxies []proxyRef, refs []string) []proxyRef {
+func proxiesFor(p policyRef, proxies []proxyRef, refs []string, g *gwGraph) ([]proxyRef, string) {
 	named := map[string]bool{}
 	for _, r := range refs {
 		named[r] = true
+	}
+	routed, why := g.routedProxies(p)
+	if routed != nil {
+		named = routed
 	}
 	var cand []proxyRef
 	for _, x := range proxies {
@@ -134,8 +250,35 @@ func proxiesFor(p policyRef, proxies []proxyRef, refs []string) []proxyRef {
 		}
 	}
 	if len(cand) == 0 {
-		cand = proxies
+		cand, why = proxies, ""
 	}
+	if len(cand) < 2 {
+		return cand, why
+	}
+	if why != "" {
+		// Each routed EnvoyProxy name once: among same-named ones (one per
+		// cluster tree), the closest to the policy.
+		var out []proxyRef
+		for name := range routed {
+			var same []proxyRef
+			for _, x := range cand {
+				if x.name == name {
+					same = append(same, x)
+				}
+			}
+			out = append(out, closest(p, same)...)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return out[i].line < out[j].line || (out[i].line == out[j].line && out[i].rel < out[j].rel)
+		})
+		return out, why
+	}
+	return closest(p, cand), ""
+}
+
+// closest keeps the EnvoyProxies sharing the most leading directories with
+// the policy's file.
+func closest(p policyRef, cand []proxyRef) []proxyRef {
 	if len(cand) < 2 {
 		return cand
 	}
@@ -160,15 +303,18 @@ func proxiesFor(p policyRef, proxies []proxyRef, refs []string) []proxyRef {
 }
 
 // policySites makes one endpoint per BackendTLSPolicy.
-func policySites(pols []policyRef, all []proxyRef, refs []string, eg bool) []*site {
+func policySites(pols []policyRef, all []proxyRef, refs []string, eg bool, g *gwGraph) []*site {
 	var out []*site
 	for _, p := range pols {
-		proxies := proxiesFor(p, all, refs)
+		proxies, why := proxiesFor(p, all, refs, g)
 		id := p.ns + "/" + p.name
 		base := finding.Endpoint{ID: finding.MakeID("k8s-ingress", p.rel, "backendtlspolicy/"+id), Layer: "tls", Stack: "k8s-ingress",
 			Direction: finding.Outbound, File: p.rel, Line: p.line, Name: p.name, GroupsRaw: "library default", TLS13: true, MinTLS: "TLSv1.2",
 			TLSLibrary: "BoringSSL", Attrs: map[string]string{"kind": KindPolicyBackend, "policy": id},
 			Sources: []finding.Source{{Role: "upstream", File: p.rel, Line: p.line, Text: "BackendTLSPolicy " + id}}}
+		if why != "" {
+			base.Attrs["route"] = why
+		}
 		s := &site{rel: p.rel, doc: p.doc, kind: KindPolicyBackend, policy: &p}
 		switch {
 		case !eg:
@@ -183,7 +329,11 @@ func policySites(pols []policyRef, all []proxyRef, refs []string, eg bool) []*si
 			for _, x := range proxies {
 				names = append(names, x.ns+"/"+x.name+" ("+x.rel+")")
 			}
-			base.Attrs["settings"] = "several EnvoyProxies (" + strings.Join(names, ", ") + "); which one the Gateway references was not worked out"
+			if why != "" {
+				base.Attrs["settings"] = "several EnvoyProxies (" + strings.Join(names, ", ") + "): the Service is " + why
+			} else {
+				base.Attrs["settings"] = "several EnvoyProxies (" + strings.Join(names, ", ") + "); which one the Gateway references was not worked out"
+			}
 		case proxies[0].tls != nil:
 			x := proxies[0]
 			g := gatewaySite(x.doc, x.rel, KindPolicyBackend, "", p.name, finding.Outbound, x.tls, x.tlsLine)
@@ -273,8 +423,12 @@ func fixPolicyAdd(s *site, ep finding.Endpoint, want []string, disableTLS12 bool
 
 // policyNotes are said on every change made for a BackendTLSPolicy.
 func policyNotes(s *site) []string {
+	check := "whether the Gateway references it was not checked."
+	if r := s.ep.Attrs["route"]; r != "" {
+		check = "the policy's Service is " + r + "."
+	}
 	return []string{
-		fmt.Sprintf("BackendTLSPolicy %s/%s has no field for key exchange groups, so the change is in EnvoyProxy %s/%s. It applies to the backend connections of every Gateway that references this EnvoyProxy with parametersRef (on its GatewayClass or on the Gateway), not only this policy's Service; whether the Gateway references it was not checked.", s.policy.ns, s.policy.name, s.proxy.ns, s.proxy.name),
+		fmt.Sprintf("BackendTLSPolicy %s/%s has no field for key exchange groups, so the change is in EnvoyProxy %s/%s. It applies to the backend connections of every Gateway that references this EnvoyProxy with parametersRef (on its GatewayClass or on the Gateway), not only this policy's Service; %s", s.policy.ns, s.policy.name, s.proxy.ns, s.proxy.name, check),
 		"Envoy Gateway was not started. The settings were tested as the upstream TLS context of a cluster in stock Envoy, with Envoy Gateway's defaults (TLS 1.2 to 1.3) where a version is not written.",
 		stack.OutboundNote,
 	}
