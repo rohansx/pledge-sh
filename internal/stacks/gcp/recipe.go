@@ -31,6 +31,10 @@ func reparse(rel string, out []byte) error {
 		_, err := tfhcl.Parse(out)
 		return err
 	}
+	if strings.HasSuffix(rel, ".tfvars") {
+		_, err := tfhcl.ParseAttrs(out)
+		return err
+	}
 	return nil
 }
 

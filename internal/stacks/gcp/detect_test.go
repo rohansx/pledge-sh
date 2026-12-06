@@ -445,3 +445,16 @@ func TestRig(t *testing.T) {
 		t.Fatalf("%v %+v", err, rigs)
 	}
 }
+
+// A post-quantum setting passed in by the calling module is read there,
+// not from the module's default.
+func TestCallerSetsPQ(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"modules/lb/main.tf": "variable \"pq\" {\n  default = \"ENABLED\"\n}\n\nresource \"google_compute_ssl_policy\" \"p\" {\n  name                      = \"p\"\n  profile                   = \"MODERN\"\n  post_quantum_key_exchange = var.pq\n}\n",
+		"env/main.tf":        "module \"lb\" {\n  source = \"../modules/lb\"\n  pq     = \"DEFERRED\"\n}\n",
+	})
+	e := detect(t, dir)[0]
+	if e.File != "env/main.tf" || e.Line != 3 || !strings.Contains(e.GroupsRaw+e.PQDisabled+e.Attrs["pq"], "DEFERRED") {
+		t.Fatalf("%+v", e)
+	}
+}

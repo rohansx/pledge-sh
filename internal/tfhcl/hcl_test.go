@@ -77,3 +77,36 @@ func TestParseResolveInsert(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A variable takes the calling module block's argument (one local caller),
+// else a root tfvars value, else its default; var.NAME[N] indexes a list.
+func TestResolveThroughCallersAndTfvars(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"modules/lb/main.tf":   "variable \"pq\" {\n  default = \"ENABLED\"\n}\n\nresource \"google_compute_ssl_policy\" \"p\" {\n  post_quantum_key_exchange = var.pq\n}\n",
+		"env/main.tf":          "variable \"modes\" {}\n\nmodule \"lb\" {\n  source = \"../modules/lb\"\n  pq     = var.modes[1]\n}\n",
+		"env/terraform.tfvars": "modes = [\"ENABLED\", \"DEFERRED\"]\n",
+	}
+	for rel, body := range files {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lb *Module
+	for _, m := range Load(repo.Open(dir)) {
+		if m.Dir == "modules/lb" {
+			lb = m
+		}
+	}
+	f, b := lb.Resource("google_compute_ssl_policy", "p")
+	l, why := lb.Resolve(f, b.Attr("post_quantum_key_exchange"))
+	if why != "" || l.Value != "DEFERRED" || l.File != "env/terraform.tfvars" || l.Line != 1 || !strings.Contains(l.Via, `module "lb" in env/main.tf`) {
+		t.Fatalf("%+v %s", l, why)
+	}
+	if got := files["env/terraform.tfvars"][l.Start:l.End]; got != "DEFERRED" {
+		t.Fatalf("range %q", got)
+	}
+}

@@ -12,6 +12,7 @@ package tfhcl
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -288,6 +289,75 @@ func (p *hclParser) body(top bool) ([]*Attr, []*Block, error) {
 		b.End = p.pos
 		blocks = append(blocks, b)
 	}
+}
+
+// ParseAttrs returns the top-level attributes of a variable definitions
+// (.tfvars) file.
+func ParseAttrs(data []byte) ([]*Attr, error) {
+	p := &hclParser{data: data}
+	attrs, _, err := p.body(true)
+	return attrs, err
+}
+
+var indexRefRE = regexp.MustCompile(`^(var|local)\.([A-Za-z_][A-Za-z0-9_-]*)\[(\d+)\]$`)
+
+// IndexRef recognises what hclRef does, and var.NAME[N]; idx is -1
+// without an index.
+func IndexRef(expr string) (kind, name string, idx int, ok bool) {
+	if k, n, ok := Ref(expr); ok {
+		return k, n, -1, true
+	}
+	if m := indexRefRE.FindStringSubmatch(expr); m != nil {
+		i, _ := strconv.Atoi(m[3])
+		return m[1], m[2], i, true
+	}
+	return "", "", -1, false
+}
+
+// listElem finds element i of a list of simple values, ["a", "b"], and
+// returns its byte range in expr.
+func listElem(expr string, i int) (start, end int, ok bool) {
+	t := strings.TrimSpace(expr)
+	if !strings.HasPrefix(t, "[") || !strings.HasSuffix(t, "]") {
+		return 0, 0, false
+	}
+	off := strings.Index(expr, "[") + 1
+	n, depth, inStr, from := 0, 0, false, off
+	for j := off; j < len(expr); j++ {
+		c := expr[j]
+		switch {
+		case inStr:
+			if c == '\\' {
+				j++
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		case c == '"':
+			inStr = true
+		case c == '[' || c == '{' || c == '(':
+			depth++
+		case (c == ']' || c == '}' || c == ')') && depth > 0:
+			depth--
+		case (c == ',' || c == ']') && depth == 0:
+			if n == i {
+				s, e := from, j
+				for s < e && strings.ContainsRune(" \t\r\n", rune(expr[s])) {
+					s++
+				}
+				for e > s && strings.ContainsRune(" \t\r\n", rune(expr[e-1])) {
+					e--
+				}
+				return s, e, s < e
+			}
+			n++
+			from = j + 1
+			if c == ']' {
+				return 0, 0, false
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 // Parse returns the top-level blocks of a Terraform file.
