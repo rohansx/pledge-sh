@@ -1010,6 +1010,44 @@ func javaCross(java, props map[string][]byte) map[string][]hit {
 			}
 		}
 	}
+	// name = System.getenv().getOrDefault("KEY", "ALG"), Optional of an
+	// env read .orElse("ALG"), or System.getProperty("key", "ALG"): the
+	// fallback decides where the variable or property is unset.
+	for _, rel := range rels {
+		toks := files[rel]
+		for i := 0; i+2 < len(toks); i++ {
+			t := toks[i]
+			if t.kind != tIdent || !is(toks[i+1], tPunct, "=") || toks[i+2].kind == tString {
+				continue
+			}
+			var reader *at
+			for k := range readers {
+				if readers[k].r.last == t.text {
+					reader = &readers[k]
+					break
+				}
+			}
+			if reader == nil {
+				continue
+			}
+			env, key, alg, line := false, "", "", 0
+			for j := i + 2; j < len(toks) && !is(toks[j], tPunct, ";") && j < i+60; j++ {
+				x := toks[j]
+				switch {
+				case x.kind == tIdent && (x.text == "getenv" || x.text == "getProperty"):
+					env = true
+				case x.kind == tString && algs[x.text]:
+					alg, line = x.text, x.line
+				case x.kind == tString && key == "":
+					key = x.text
+				}
+			}
+			if env && alg != "" {
+				out[rel] = append(out[rel], hit{language: "java", library: reader.r.lib, role: "default", alg: alg, line: line,
+					note: "fallback for " + key, reader: reader.pos})
+			}
+		}
+	}
 	for _, rel := range rels {
 		toks := files[rel]
 		for i := 0; i+2 < len(toks); i++ {

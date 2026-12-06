@@ -638,3 +638,25 @@ func TestDetectJavaSpringValueOf(t *testing.T) {
 	in, _ := Inventory(repo.Open(dir))
 	same(t, rows(in), []string{"src/main/java/app/SecurityConfig.java:7 ES256 java/spring-security default P-256 | AUTH-JWT-CLASSICAL blocked"})
 }
+
+// Java environment and system-property fallbacks assigned to the name a
+// call reads: getOrDefault, Optional...orElse and getProperty with a
+// default. A fallback on a name nobody reads is not a site.
+func TestDetectJavaEnvFallbacks(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"src/main/java/app/Keys.java": "package app;\n\nimport io.jsonwebtoken.SignatureAlgorithm;\nimport java.util.Optional;\n\nclass Keys {\n" +
+			"    private final String alg = System.getenv().getOrDefault(\"JWT_ALG\", \"RS256\");\n" +
+			"    private static final String KEY_ALG = Optional.ofNullable(System.getenv(\"KEY_ALG\")).orElse(\"ES256\");\n" +
+			"    private String propAlg = System.getProperty(\"jwt.alg\", \"RS384\");\n" +
+			"    private String unused = System.getenv().getOrDefault(\"X\", \"PS512\");\n\n" +
+			"    Object a() { return SignatureAlgorithm.forName(alg); }\n" +
+			"    Object b() { return SignatureAlgorithm.forName(KEY_ALG); }\n" +
+			"    Object c() { return SignatureAlgorithm.forName(this.propAlg); }\n}\n",
+	})
+	in, _ := Inventory(repo.Open(dir))
+	same(t, rows(in), []string{
+		"src/main/java/app/Keys.java:7 RS256 java/jjwt default ? | AUTH-JWT-CLASSICAL blocked",
+		"src/main/java/app/Keys.java:8 ES256 java/jjwt default P-256 | AUTH-JWT-CLASSICAL blocked",
+		"src/main/java/app/Keys.java:9 RS384 java/jjwt default ? | AUTH-JWT-CLASSICAL blocked",
+	})
+}
