@@ -354,6 +354,12 @@ func scan(r *repo.Repo) []*site {
 	var egRefs []egRef
 	eg := false
 	for _, rel := range r.Files() {
+		if strings.HasSuffix(rel, ".sh") {
+			if data, err := r.Read(rel); err == nil {
+				versions = append(versions, scanScriptVersions(rel, data)...)
+			}
+			continue
+		}
 		if !isYAML(rel) {
 			continue
 		}

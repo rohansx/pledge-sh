@@ -330,3 +330,31 @@ func TestFixTemplateTextIngress(t *testing.T) {
 		t.Errorf("diff:\n%s", got)
 	}
 }
+
+// A chart version passed to helm in a shell script names the controller
+// release: karelgo's bootstrap.sh installs ingress-nginx/ingress-nginx
+// --version "${INGRESS_NGINX_VERSION}", defaulting to 4.11.3.
+func TestScriptChartVersion(t *testing.T) {
+	for _, c := range []struct{ script, want string }{
+		{"INGRESS_NGINX_VERSION=\"${INGRESS_NGINX_VERSION:-4.11.3}\"\nhelm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \\\n  --namespace ingress-nginx \\\n  --version \"${INGRESS_NGINX_VERSION}\" \\\n  --wait\n", "1.11.3"},
+		{"helm install ingress ingress-nginx/ingress-nginx --version=4.13.2 -n ingress\n", "1.13.2"},
+		{"helm install ingress oci://ghcr.io/x/ingress-nginx --version 4.12.0\n", ""},
+		{"helm upgrade --install other bitnami/nginx --version 4.11.3\n", ""},
+		{"V=$(cat version)\nhelm install i ingress-nginx/ingress-nginx --version $V\n", ""},
+	} {
+		v := scanScriptVersions("scripts/x.sh", []byte(c.script))
+		got := ""
+		if len(v) == 1 {
+			got = v[0].version
+		}
+		if got != c.want || len(v) > 1 {
+			t.Errorf("%q: %+v", c.script, v)
+		}
+	}
+	dir := realrepo.Checkout(t, realrepo.KarelgoODAP)
+	got := valuesEndpoints(t, dir)
+	e, ok := got["consoleIngress"]
+	if !ok || e.Attrs["controller_version"] != "1.11.3" || e.LibraryVersion != "3.3" {
+		t.Fatalf("%+v", e)
+	}
+}

@@ -38,6 +38,7 @@ var (
 	// backend-protocol HTTPS with a configuration-snippet; the controller is
 	// chart ingress-nginx 4.2.3 (controller v1.3.0, OpenSSL 1.1.1q).
 	ToboshiiHomeOps = Pin{"toboshii/home-ops", "b16119e828316df78f73d378bf7c386bad9dac12"}
+	KarelgoODAP     = Pin{"karelgo/open-data-analytics-platform", "48585b0a28dbc40f385780fcbda3d5ecb4a068a3"}               // minio values with backend-protocol HTTPS and a snippet; ingress-nginx chart 4.11.3 installed by scripts/bootstrap.sh
 	HCLUnoChart     = Pin{"HCL-TECH-SOFTWARE/hcl-universal-orchestrator-chart", "566d4619795e501307e7e1ed7fedf664573d4a8e"} // Ingress with backend-protocol HTTPS written as Helm template text
 	EndoriumFortCE  = Pin{"Endorium-Group/EndoriumFort-CE", "10e159ed84f16e929350120ab227ae633a8a874e"}
 	AngelnuGitops   = Pin{"angelnu/k8s-gitops", "d171c59af8f48357ddc51609a9cf975c47c4ede7"}

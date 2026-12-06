@@ -1211,3 +1211,74 @@ func chartBackends(r *repo.Repo, sites []*site) []*site {
 	}
 	return out
 }
+
+var (
+	helmCmdRE     = regexp.MustCompile(`\bhelm\s+(?:upgrade\s+(?:--install|-i)|install|template)\b`)
+	helmVersionRE = regexp.MustCompile(`--version(?:=|\s+)("[^"]*"|'[^']*'|\S+)`)
+	shellVarRE    = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$`)
+	shellAssignRE = regexp.MustCompile(`^\s*(?:export\s+|readonly\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)\s*(?:#.*)?$`)
+	shellDefRE    = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]*)\}$`)
+	nginxChartRE  = regexp.MustCompile(`(^|\s)ingress-nginx/ingress-nginx(\s|$)`)
+)
+
+// scanScriptVersions finds the ingress-nginx chart release a shell script
+// installs: helm upgrade --install / install / template with the chart
+// ingress-nginx/ingress-nginx and --version. Backslash continuations are
+// joined. A version given as a variable is resolved from an assignment in
+// the same script, VAR=4.11.3 or VAR="${VAR:-4.11.3}" (the default; an
+// environment override is not visible).
+func scanScriptVersions(rel string, data []byte) []versionRef {
+	text := string(data)
+	if !strings.Contains(text, "ingress-nginx/ingress-nginx") {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	vars := map[string]string{}
+	for _, l := range lines {
+		if m := shellAssignRE.FindStringSubmatch(l); m != nil {
+			v := strings.Trim(m[2], `"'`)
+			if d := shellDefRE.FindStringSubmatch(v); d != nil {
+				v = d[1]
+			}
+			vars[m[1]] = v
+		}
+	}
+	var out []versionRef
+	for i := 0; i < len(lines); i++ {
+		start := i
+		cmd := lines[i]
+		for strings.HasSuffix(strings.TrimRight(cmd, " \t"), "\\") && i+1 < len(lines) {
+			i++
+			cmd = strings.TrimSuffix(strings.TrimRight(cmd, " \t"), "\\") + " " + lines[i]
+		}
+		if strings.HasPrefix(strings.TrimSpace(cmd), "#") || !helmCmdRE.MatchString(cmd) || !nginxChartRE.MatchString(cmd) {
+			continue
+		}
+		m := helmVersionRE.FindStringSubmatch(cmd)
+		if m == nil {
+			continue
+		}
+		raw := strings.Trim(m[1], `"'`)
+		v := raw
+		if sv := shellVarRE.FindStringSubmatch(raw); sv != nil {
+			v = vars[sv[1]]
+		}
+		c := chartController(v)
+		if c == "" {
+			continue
+		}
+		line := start + 1
+		for j := start; j <= i; j++ {
+			if strings.Contains(lines[j], "--version") {
+				line = j + 1
+				break
+			}
+		}
+		what := "chart ingress-nginx " + v + " (helm --version in a script"
+		if raw != v {
+			what += ", " + raw + " defaulting to " + v
+		}
+		out = append(out, versionRef{rel, what + ")", line, c, true})
+	}
+	return out
+}
