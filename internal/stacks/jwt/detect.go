@@ -5,6 +5,7 @@
 package jwt
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -558,7 +559,7 @@ func goCross(src, conf map[string][]byte) map[string][]hit {
 	}
 	sort.Strings(crels)
 	for _, rel := range crels {
-		for _, kv := range flatProps(rel, conf[rel]) {
+		for _, kv := range flatConfig(rel, conf[rel]) {
 			if !algs[kv.value] {
 				continue
 			}
@@ -582,6 +583,112 @@ func goCross(src, conf map[string][]byte) map[string][]hit {
 	return out
 }
 
+type kvLine = struct {
+	key, value string
+	line       int
+}
+
+var tomlTableRE = regexp.MustCompile(`^\s*\[+\s*([A-Za-z0-9_.\-"]+)\s*\]+\s*(#.*)?$`)
+
+// flatConfig lists a configuration file's keys with their values and
+// lines: YAML and properties through flatProps, TOML tables, and nested
+// JSON objects.
+func flatConfig(rel string, data []byte) []kvLine {
+	b := strings.ToLower(path.Base(rel))
+	switch {
+	case strings.Contains(b, ".toml"):
+		var out []kvLine
+		table := ""
+		for i, line := range strings.Split(string(data), "\n") {
+			if m := tomlTableRE.FindStringSubmatch(line); m != nil {
+				table = strings.ReplaceAll(m[1], `"`, "")
+				continue
+			}
+			if t := strings.TrimSpace(line); strings.HasPrefix(t, "#") {
+				continue
+			}
+			if m := propLineRE.FindStringSubmatch(line); m != nil && strings.Contains(line, "=") {
+				v := m[2]
+				if j := strings.Index(v, " #"); j >= 0 && !strings.HasPrefix(v, `"`) {
+					v = v[:j]
+				}
+				k := m[1]
+				if table != "" {
+					k = table + "." + k
+				}
+				out = append(out, kvLine{k, strings.Trim(strings.TrimSpace(v), `"'`), i + 1})
+			}
+		}
+		return out
+	case strings.Contains(b, ".json"):
+		return flatJSON(data)
+	}
+	return flatProps(rel, data)
+}
+
+// flatJSON walks a JSON document and lists each string value with its
+// dotted key path and line. Arrays are not descended into.
+func flatJSON(data []byte) []kvLine {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	lineAt := func(off int64) int { return 1 + bytes.Count(data[:off], []byte("\n")) }
+	type frame struct {
+		obj bool
+		key string
+	}
+	var stack []frame
+	var out []kvLine
+	pending := ""
+	expectKey := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		prefix := func() string {
+			var ks []string
+			for _, f := range stack {
+				if f.key != "" {
+					ks = append(ks, f.key)
+				}
+			}
+			return strings.Join(ks, ".")
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{', '[':
+				stack = append(stack, frame{obj: v == '{', key: pending})
+				if len(stack) > 1 && !stack[len(stack)-2].obj {
+					stack[len(stack)-1].key = "[]"
+				}
+				pending = ""
+				expectKey = v == '{'
+			case '}', ']':
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				expectKey = len(stack) > 0 && stack[len(stack)-1].obj
+			}
+			continue
+		case string:
+			if expectKey && len(stack) > 0 && stack[len(stack)-1].obj {
+				pending = v
+				expectKey = false
+				continue
+			}
+			if pending != "" && !strings.Contains(prefix(), "[]") {
+				k := pending
+				if p := prefix(); p != "" {
+					k = p + "." + k
+				}
+				out = append(out, kvLine{k, v, lineAt(dec.InputOffset())})
+			}
+		}
+		pending = ""
+		expectKey = len(stack) > 0 && stack[len(stack)-1].obj
+	}
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -597,7 +704,11 @@ func sortedKeys[V any](m map[string]V) []string {
 func goConfig(rel string) bool {
 	b := strings.ToLower(path.Base(rel))
 	for _, sfx := range []string{"", ".example", ".sample", ".dist", ".template"} {
-		if strings.HasSuffix(b, ".yml"+sfx) || strings.HasSuffix(b, ".yaml"+sfx) {
+		if strings.HasSuffix(b, ".yml"+sfx) || strings.HasSuffix(b, ".yaml"+sfx) || strings.HasSuffix(b, ".toml"+sfx) {
+			return true
+		}
+		// JSON, except package manifests and lock files.
+		if strings.HasSuffix(b, ".json"+sfx) && !strings.Contains(b, "package") && !strings.Contains(b, "lock") && !strings.HasPrefix(b, "tsconfig") {
 			return true
 		}
 	}

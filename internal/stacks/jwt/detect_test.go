@@ -586,3 +586,21 @@ func TestDetectGoConfigFiles(t *testing.T) {
 		t.Fatalf("out of scope: %+v", out)
 	}
 }
+
+// TOML and JSON configuration for Go readers: a key under a TOML table
+// and a nested JSON key, matched to the keys the calls read. A JSON value
+// under a key no call reads is not a site.
+func TestDetectGoTOMLAndJSONConfig(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"config.toml":   "title = \"svc\"\n\n[auth.jwt]\n# signing algorithm\nalgorithm = \"ES384\"\n",
+		"conf/app.json": "{\n  \"server\": {\"port\": 80},\n  \"token\": {\n    \"sign_alg\": \"RS256\",\n    \"other_alg\": \"PS512\"\n  }\n}\n",
+		"auth/token.go": "package auth\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\n" +
+			"func a() *jwt.Token { return jwt.New(jwt.GetSigningMethod(viper.GetString(\"auth.jwt.algorithm\"))) }\n" +
+			"func b() *jwt.Token { return jwt.New(jwt.GetSigningMethod(viper.GetString(\"token.sign_alg\"))) }\n",
+	})
+	in, _ := Inventory(repo.Open(dir))
+	same(t, rows(in), []string{
+		"conf/app.json:4 RS256 go/golang-jwt config ? | AUTH-JWT-CLASSICAL blocked",
+		"config.toml:5 ES384 go/golang-jwt config P-384 | AUTH-STOPGAP recorded",
+	})
+}
