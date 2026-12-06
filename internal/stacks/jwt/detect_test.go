@@ -604,3 +604,37 @@ func TestDetectGoTOMLAndJSONConfig(t *testing.T) {
 		"config.toml:5 ES384 go/golang-jwt config P-384 | AUTH-STOPGAP recorded",
 	})
 }
+
+// Spring @Value: the default in "${key:ALG}" on the field a forName or
+// parse call reads is a site, and the key itself is matched in property
+// files exactly (no jwt in the key needed). A field nobody reads is not.
+func TestDetectJavaValueDefaults(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"src/main/java/app/Tokens.java": "package app;\n\nimport io.jsonwebtoken.SignatureAlgorithm;\nimport org.springframework.beans.factory.annotation.Value;\n\nclass Tokens {\n" +
+			"    @Value(\"${security.token.sign:ES256}\")\n    private String signAlg;\n\n" +
+			"    @Value(\"${OTHER_ALG:RS512}\")\n    private String unused;\n\n" +
+			"    @Value(\"${TOKEN_ALG:PS384}\") private String envAlg;\n\n" +
+			"    SignatureAlgorithm a() { return SignatureAlgorithm.forName(signAlg); }\n" +
+			"    SignatureAlgorithm b() { return SignatureAlgorithm.forName(this.envAlg); }\n}\n",
+		"src/main/resources/application.properties": "server.port=8080\nsecurity.token.sign=RS384\n",
+	})
+	in, _ := Inventory(repo.Open(dir))
+	same(t, rows(in), []string{
+		"src/main/java/app/Tokens.java:13 PS384 java/jjwt default ? | AUTH-JWT-CLASSICAL blocked",
+		"src/main/java/app/Tokens.java:7 ES256 java/jjwt default P-256 | AUTH-JWT-CLASSICAL blocked",
+		"src/main/resources/application.properties:2 RS384 java/jjwt config ? | AUTH-JWT-CLASSICAL blocked",
+	})
+}
+
+// Spring Security's SignatureAlgorithm.valueOf reads an @Value field
+// through string calls (Restaurant-Platform's shape): the field is the
+// name, not an argument of a call inside the argument.
+func TestDetectJavaSpringValueOf(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"src/main/java/app/SecurityConfig.java": "package app;\n\nimport java.util.Locale;\nimport org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;\n\nclass SecurityConfig {\n" +
+			"    @Value(\"${app.security.jwt.signing-algorithm:ES256}\")\n    private String jwtSigningAlgorithm;\n\n" +
+			"    Object d() { return SignatureAlgorithm.valueOf(jwtSigningAlgorithm.trim().toUpperCase(Locale.ROOT)); }\n}\n",
+	})
+	in, _ := Inventory(repo.Open(dir))
+	same(t, rows(in), []string{"src/main/java/app/SecurityConfig.java:7 ES256 java/spring-security default P-256 | AUTH-JWT-CLASSICAL blocked"})
+}

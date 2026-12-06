@@ -139,8 +139,12 @@ func (r *Repo) abs(rel string) (string, error) {
 	}
 	abs := filepath.Join(r.Root, filepath.FromSlash(rel))
 	// Refuse symlinks that lead out of the working copy.
+	// Both sides are made absolute first: with a relative root (".") the
+	// resolved path would never carry the root as a prefix.
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		resolved, _ = filepath.Abs(resolved)
 		root, _ := filepath.EvalSymlinks(r.Root)
+		root, _ = filepath.Abs(root)
 		if resolved != root && !strings.HasPrefix(resolved, root+string(filepath.Separator)) {
 			return "", errors.New("repo: path escapes the working copy: " + rel)
 		}

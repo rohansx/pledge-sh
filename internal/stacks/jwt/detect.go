@@ -777,6 +777,9 @@ func scanJava(data []byte) []hit {
 }
 
 // javaLibrary is the Java JWT library a source file imports, or "".
+// valuePlaceholderRE reads a Spring @Value placeholder: ${key} or ${key:default}.
+var valuePlaceholderRE = regexp.MustCompile(`^\$\{([^:}]+)(?::([^}]*))?\}$`)
+
 func javaLibrary(toks []token) string {
 	src := code(toks)
 	switch {
@@ -804,12 +807,15 @@ type javaReader struct {
 }
 
 func javaReaders(toks []token) (out []javaReader) {
+	springJose := strings.Contains(code(toks), "org.springframework.security.oauth2.jose")
 	for i := 2; i+1 < len(toks); i++ {
 		t := toks[i]
 		lib := ""
 		switch {
 		case t.text == "forName" && toks[i-2].text == "SignatureAlgorithm":
 			lib = "jjwt"
+		case (t.text == "valueOf" || t.text == "from") && toks[i-2].text == "SignatureAlgorithm" && springJose:
+			lib = "spring-security"
 		case t.text == "parse" && toks[i-2].text == "JWSAlgorithm":
 			lib = "nimbus-jose-jwt"
 		}
@@ -835,9 +841,15 @@ func javaReaders(toks []token) (out []javaReader) {
 			out = append(out, r)
 			continue
 		}
+		level := 0
 		for j, x := range inner {
-			if x.kind != tIdent {
-				continue
+			if is(x, tPunct, "(") {
+				level++
+			} else if is(x, tPunct, ")") {
+				level--
+			}
+			if x.kind != tIdent || level > 0 {
+				continue // a name inside a call's arguments (Locale.ROOT) is not the value
 			}
 			call := j+1 < len(inner) && is(inner[j+1], tPunct, "(")
 			switch {
@@ -961,6 +973,43 @@ func javaCross(java, props map[string][]byte) map[string][]hit {
 		return nil
 	}
 	out := map[string][]hit{}
+	// @Value("${key:ALG}") on a field a call reads: the default is a site,
+	// and the key is matched exactly in property files.
+	valueKeys := map[string]at{}
+	for _, rel := range rels {
+		toks := files[rel]
+		for i := 0; i+4 < len(toks); i++ {
+			if !is(toks[i], tPunct, "@") || toks[i+1].text != "Value" || !is(toks[i+2], tPunct, "(") || toks[i+3].kind != tString {
+				continue
+			}
+			m := valuePlaceholderRE.FindStringSubmatch(toks[i+3].text)
+			if m == nil {
+				continue
+			}
+			field := ""
+			for j := i + 4; j < len(toks) && j < i+40; j++ {
+				if is(toks[j], tPunct, ";") || is(toks[j], tPunct, "=") || is(toks[j], tPunct, "(") && j > i+5 {
+					break
+				}
+				if toks[j].kind == tIdent {
+					field = toks[j].text
+				}
+			}
+			for _, a := range readers {
+				if a.r.last != field || field == "" {
+					continue
+				}
+				if _, ok := valueKeys[propKey(m[1])]; !ok {
+					valueKeys[propKey(m[1])] = a
+				}
+				if algs[m[2]] {
+					out[rel] = append(out[rel], hit{language: "java", library: a.r.lib, role: "default", alg: m[2], line: toks[i+3].line,
+						note: "@Value default of " + m[1], reader: a.pos})
+				}
+				break
+			}
+		}
+	}
 	for _, rel := range rels {
 		toks := files[rel]
 		for i := 0; i+2 < len(toks); i++ {
@@ -986,6 +1035,11 @@ func javaCross(java, props map[string][]byte) map[string][]hit {
 	for _, rel := range prels {
 		for _, kv := range flatProps(rel, props[rel]) {
 			if !algs[kv.value] {
+				continue
+			}
+			if a, ok := valueKeys[propKey(kv.key)]; ok {
+				out[rel] = append(out[rel], hit{language: "java", library: a.r.lib, role: "config", alg: kv.value, line: kv.line,
+					note: "property " + kv.key, reader: a.pos})
 				continue
 			}
 			segs := strings.Split(propKey(kv.key), ".")

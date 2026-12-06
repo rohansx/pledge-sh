@@ -55,3 +55,28 @@ func TestReadGuards(t *testing.T) {
 		t.Fatal("file cache not refreshed")
 	}
 }
+
+// A working copy opened as "." (the default directory of every command)
+// reads its files: the symlink check compares absolute paths.
+func TestReadRelativeRoot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", "f.conf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	r := Open(".")
+	if got, err := r.Read("a/f.conf"); err != nil || string(got) != "x" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if !r.Exists("a/f.conf") {
+		t.Fatal("Exists")
+	}
+	if err := os.Symlink("/etc/hostname", filepath.Join(dir, "out")); err == nil {
+		if _, err := r.Read("out"); err == nil {
+			t.Fatal("a symlink out of the working copy was read")
+		}
+	}
+}
