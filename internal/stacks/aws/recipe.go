@@ -132,6 +132,8 @@ func (Stack) Fix(r *repo.Repo, ep finding.Endpoint, kx policy.KX, fc stack.FixCo
 			out := append(append(append([]byte{}, data[:l.start]...), text...), data[l.end:]...)
 			if strings.HasSuffix(l.file, ".tf") {
 				_, err = parseHCL(out)
+			} else if strings.HasSuffix(l.file, ".tfvars") {
+				_, err = parseHCLAttrs(out)
 			} else {
 				_, err = parseYAML(out)
 			}

@@ -10,8 +10,10 @@ var (
 	// Google Cloud, Terraform: main.tf declares one SSL policy (MODERN,
 	// TLS_1_2) with no post-quantum setting and one target HTTPS proxy that
 	// references it.
-	HorizonSDV = Pin{"GoogleCloudPlatform/horizon-sdv", "af1fd6fad7b23a2bd83301319f6f2ea39de8fba1"} // sdv-ssl-policy module, called from modules/base, which pins hashicorp/google 7.12.0
-	PiDelivery = Pin{"GoogleCloudPlatform/pi-delivery", "947e3f7682417c118476521f8758104e922252c1"}
+	Singhritesh85DevOps = Pin{"singhritesh85/DevOps-Project", "fbebd556a5a0d46863117bfafae13bed6e3d0576"}    // ALB module ssl_policy has no default; main/ passes var.ssl_policy[0], set as a list in terraform.tfvars
+	AyubfarahhECS       = Pin{"ayubfarahh/ECS-Project", "834c63eaed5706b055e2d6b5418719aaef55ebdd"}          // ALB module ssl_policy from the root variable, which nothing sets
+	HorizonSDV          = Pin{"GoogleCloudPlatform/horizon-sdv", "af1fd6fad7b23a2bd83301319f6f2ea39de8fba1"} // sdv-ssl-policy module, called from modules/base, which pins hashicorp/google 7.12.0
+	PiDelivery          = Pin{"GoogleCloudPlatform/pi-delivery", "947e3f7682417c118476521f8758104e922252c1"}
 	// Google Cloud, gcloud in a script: kubernetes/create_ssl_policy.sh runs
 	// `gcloud compute ssl-policies create` across continuation lines.
 	KatagoServer = Pin{"katago/katago-server", "eb0996d8df2f1b40624a55b3c9f4f0513f96e0c2"}

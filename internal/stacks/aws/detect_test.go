@@ -453,3 +453,62 @@ func TestCloudFormationSynthetic(t *testing.T) {
 		t.Errorf("json diff:\n%s", got)
 	}
 }
+
+// A module variable with no default is followed to the module block that
+// calls it, and on to the root's terraform.tfvars. singhritesh85's ALB
+// module gets var.ssl_policy[0] from Project-1/alb/main, whose
+// terraform.tfvars lists six policies: element 0 is the one deployed.
+func TestTerraformCallerAndTfvars(t *testing.T) {
+	dir := realrepo.Checkout(t, realrepo.Singhritesh85DevOps)
+	var e finding.Endpoint
+	for _, x := range detect(t, dir) {
+		if x.Name == "aws_lb_listener.alb_listener_front_end_HTTPS" {
+			e = x
+		}
+	}
+	if e.Managed != "ELBSecurityPolicy-2016-08" || e.Templated || e.File != "Project-1/alb/main/terraform.tfvars" || e.Line != 27 {
+		t.Fatalf("%+v", e)
+	}
+	ch, err := Stack{}.Fix(repo.Open(dir), e, aligned, stack.FixContext{Attempt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ch.Files) != 1 || ch.Files[0] != "Project-1/alb/main/terraform.tfvars" {
+		t.Fatalf("files %v", ch.Files)
+	}
+	after := read(t, dir, "Project-1/alb/main/terraform.tfvars")
+	if !strings.Contains(after, `ssl_policy = ["ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09", "ELBSecurityPolicy-TLS-1-2-2017-01"`) {
+		t.Errorf("tfvars after:\n%s", after)
+	}
+
+	// ayubfarahh: the root variable has no default and no tfvars sets it.
+	dir = realrepo.Checkout(t, realrepo.AyubfarahhECS)
+	for _, x := range detect(t, dir) {
+		if x.Name == "aws_lb_listener.https" && (!x.Templated || !strings.Contains(x.Attrs["unresolved"], "terraform/main.tf")) {
+			t.Errorf("ayubfarahh: %+v", x.Attrs)
+		}
+	}
+}
+
+// A caller's argument wins over the module's default, and a module called
+// from two places is not guessed.
+func TestTerraformCallerOverridesDefault(t *testing.T) {
+	mod := "variable \"ssl_policy\" {\n  default = \"ELBSecurityPolicy-TLS13-1-2-2021-06\"\n}\n\nresource \"aws_lb_listener\" \"https\" {\n  protocol   = \"HTTPS\"\n  ssl_policy = var.ssl_policy\n}\n"
+	dir := writeTree(t, map[string]string{
+		"modules/alb/main.tf": mod,
+		"env/main.tf":         "module \"alb\" {\n  source     = \"../modules/alb\"\n  ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}\n",
+	})
+	e := detect(t, dir)[0]
+	if e.Managed != "ELBSecurityPolicy-2016-08" || e.File != "env/main.tf" || e.Line != 3 {
+		t.Fatalf("override: %+v", e)
+	}
+	dir = writeTree(t, map[string]string{
+		"modules/alb/main.tf": mod,
+		"prod/main.tf":        "module \"alb\" {\n  source     = \"../modules/alb\"\n  ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}\n",
+		"dev/main.tf":         "module \"alb\" {\n  source = \"../modules/alb\"\n}\n",
+	})
+	e = detect(t, dir)[0]
+	if !e.Templated || !strings.Contains(e.Attrs["unresolved"], "called from 2 modules") {
+		t.Fatalf("two callers: %+v", e.Attrs)
+	}
+}

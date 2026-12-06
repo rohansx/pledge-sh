@@ -63,7 +63,60 @@ type tfFile struct {
 	blocks []*hclBlock
 }
 
-type tfModule struct{ files []*tfFile }
+type tfModule struct {
+	dir    string
+	files  []*tfFile
+	tfvars []*tfvarsFile // terraform.tfvars and *.auto.tfvars in this directory
+	all    map[string]*tfModule
+}
+
+// tfvarsFile is a variable definitions file: top-level attributes only.
+type tfvarsFile struct {
+	rel   string
+	data  []byte
+	attrs []*hclAttr
+}
+
+// caller is a module block that calls a module through a local source.
+type caller struct {
+	m    *tfModule
+	f    *tfFile
+	b    *hclBlock
+	name string // the module block's label
+}
+
+// callers lists the module blocks anywhere in the repository whose local
+// source ("../modules/alb") is this module's directory.
+func (m *tfModule) callers() []caller {
+	var out []caller
+	dirs := make([]string, 0, len(m.all))
+	for d := range m.all {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+	for _, d := range dirs {
+		cm := m.all[d]
+		for _, f := range cm.files {
+			for _, b := range f.blocks {
+				if b.Type != "module" || len(b.Labels) != 1 {
+					continue
+				}
+				src := b.attr("source")
+				if src == nil {
+					continue
+				}
+				v, ok := hclLiteral(string(f.data[src.ExprStart:src.ExprEnd]))
+				if !ok || !(strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../")) {
+					continue
+				}
+				if path.Clean(path.Join(d, v)) == m.dir {
+					out = append(out, caller{cm, f, b, b.Labels[0]})
+				}
+			}
+		}
+	}
+	return out
+}
 
 // lookup finds a variable's default or a local's definition in the module.
 func (m *tfModule) lookup(kind, name string) (*tfFile, *hclAttr, bool) {
@@ -86,29 +139,82 @@ func (m *tfModule) lookup(kind, name string) (*tfFile, *hclAttr, bool) {
 // var.NAME to the variable's default and local.NAME to its definition, and
 // gives a reason when it cannot go further.
 func (m *tfModule) resolve(f *tfFile, a *hclAttr, via string, depth int) (l lit, unresolved string) {
-	expr := string(f.data[a.ExprStart:a.ExprEnd])
+	return m.resolveAt(f.rel, f.data, a, via, -1, depth)
+}
+
+// resolveAt is resolve over any file's bytes (a .tf or a .tfvars file),
+// taking element idx of a list when idx >= 0.
+//
+// A variable takes, in Terraform's order: the argument of the module block
+// that calls this module (when exactly one does), else, in a root module,
+// a terraform.tfvars or *.auto.tfvars value, else its default.
+func (m *tfModule) resolveAt(rel string, data []byte, a *hclAttr, via string, idx, depth int) (l lit, unresolved string) {
+	expr := string(data[a.ExprStart:a.ExprEnd])
+	start, end := a.ExprStart, a.ExprEnd
+	if idx >= 0 {
+		s, e, ok := listElem(expr, idx)
+		if !ok {
+			return lit{}, fmt.Sprintf("`%s` in %s line %d is not a list Pledge can index", expr, rel, a.Line)
+		}
+		expr, start, end = expr[s:e], a.ExprStart+s, a.ExprStart+e
+	}
 	if v, ok := hclLiteral(expr); ok {
-		return lit{file: f.rel, start: a.ExprStart + 1, end: a.ExprEnd - 1, line: a.Line, value: v, via: via}, ""
+		return lit{file: rel, start: start + 1, end: end - 1, line: 1 + strings.Count(string(data[:start]), "\n"), value: v, via: via}, ""
 	}
 	if expr == "null" {
-		return lit{file: f.rel, start: a.ExprStart, end: a.ExprEnd, line: a.Line, bare: true, via: via}, ""
+		return lit{file: rel, start: start, end: end, line: a.Line, bare: true, via: via}, ""
 	}
-	kind, name, ok := hclRef(expr)
-	if !ok || depth > 4 {
-		return lit{}, fmt.Sprintf("`%s` in %s line %d is an expression Pledge does not evaluate", expr, f.rel, a.Line)
+	kind, name, ix, ok := hclIndexRef(expr)
+	if !ok || depth > 6 || (idx >= 0 && ix >= 0) {
+		return lit{}, fmt.Sprintf("`%s` in %s line %d is an expression Pledge does not evaluate", expr, rel, a.Line)
 	}
-	df, def, found := m.lookup(kind, name)
-	switch {
-	case !found:
-		return lit{}, fmt.Sprintf("`%s.%s` is not defined in the module at %s", kind, name, path.Dir(f.rel))
-	case def == nil:
-		return lit{}, fmt.Sprintf("variable `%s` has no default in this module, so the value is passed in by whoever calls it", name)
+	if ix < 0 {
+		ix = idx
 	}
 	step := fmt.Sprintf("%s.%s", kind, name)
+	if ix >= 0 {
+		step += fmt.Sprintf("[%d]", ix)
+	}
 	if via != "" {
 		step = via + " -> " + step
 	}
-	return m.resolve(df, def, step, depth+1)
+	df, def, found := m.lookup(kind, name)
+	if !found {
+		return lit{}, fmt.Sprintf("`%s.%s` is not defined in the module at %s", kind, name, m.dir)
+	}
+	if kind == "var" {
+		switch cs := m.callers(); {
+		case len(cs) > 1:
+			var where []string
+			for _, c := range cs {
+				where = append(where, c.f.rel)
+			}
+			return lit{}, fmt.Sprintf("variable `%s` is set by whoever calls this module, and it is called from %d modules (%s); which one applies is not guessed", name, len(cs), strings.Join(where, ", "))
+		case len(cs) == 1:
+			c := cs[0]
+			if arg := c.b.attr(name); arg != nil {
+				return c.m.resolveAt(c.f.rel, c.f.data, arg, step+fmt.Sprintf(" -> module %q in %s", c.name, c.f.rel), ix, depth+1)
+			}
+			if def == nil {
+				return lit{}, fmt.Sprintf("variable `%s` has no default in this module, and module %q in %s does not set it", name, c.name, c.f.rel)
+			}
+		default:
+			for _, tv := range m.tfvars {
+				for _, va := range tv.attrs {
+					if va.Name == name {
+						return m.resolveAt(tv.rel, tv.data, va, step+" -> "+tv.rel, ix, depth+1)
+					}
+				}
+			}
+		}
+	}
+	if def == nil {
+		if kind == "var" {
+			return lit{}, fmt.Sprintf("followed %s: variable `%s` has no default in the module at %s, and nothing in this repository sets it (no module block calls it with that argument, and no terraform.tfvars or *.auto.tfvars does), so the value is passed in when Terraform runs", step, name, m.dir)
+		}
+		return lit{}, fmt.Sprintf("`%s.%s` has no value in the module at %s", kind, name, m.dir)
+	}
+	return m.resolveAt(df.rel, df.data, def, step, ix, depth+1)
 }
 
 func scanTerraform(r *repo.Repo) []*site {
@@ -128,10 +234,22 @@ func scanTerraform(r *repo.Repo) []*site {
 		}
 		dir := path.Dir(rel)
 		if modules[dir] == nil {
-			modules[dir] = &tfModule{}
+			modules[dir] = &tfModule{dir: dir, all: modules}
 			dirs = append(dirs, dir)
 		}
 		modules[dir].files = append(modules[dir].files, &tfFile{rel, data, blocks})
+	}
+	for _, rel := range r.Files() {
+		b := path.Base(rel)
+		if m := modules[path.Dir(rel)]; m != nil && (b == "terraform.tfvars" || strings.HasSuffix(b, ".auto.tfvars")) {
+			data, err := r.Read(rel)
+			if err != nil {
+				continue
+			}
+			if attrs, err := parseHCLAttrs(data); err == nil {
+				m.tfvars = append(m.tfvars, &tfvarsFile{rel, data, attrs})
+			}
+		}
 	}
 	var sites []*site
 	for _, dir := range dirs {
