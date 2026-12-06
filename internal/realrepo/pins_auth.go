@@ -33,4 +33,5 @@ var (
 	Shoreline         = Pin{"tidepool-org/shoreline", "a8ed04ed4fbd5530311bd7eab136910d3f7f492d"}                // Go: current.Algorithm = "RS256", read by jwt.GetSigningMethod(config.Algorithm) in another package
 	HasuraBackendPlus = Pin{"nhost/hasura-backend-plus", "2713d00ddf8480d2ff66cb83f22af8170b142edd"}             // process.env.JWT_ALGORITHM || 'RS256' in a getter, read by a jose module
 	PyAPNs2           = Pin{"Pr0Ger/PyAPNs2", "aac4bd3494670b8090774cb051798cfac5e0ed6a"}                        // PyJWT, ES256 through a constant
+	CserviceAPI       = Pin{"UndernetIRC/cservice-api", "da9cb6b0811fce16e0508dd1d9a9e57d148c796e"}              // Go: typed key service.jwt.signing_method, RS256 in config.yml.example, setDefault("HS256")
 )

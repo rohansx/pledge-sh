@@ -413,7 +413,7 @@ func goLibrary(toks []token) string {
 // "RS256"). Only names a GetSigningMethod call reads are followed, so the
 // match is by the name a Go selector ends in, not by package: every
 // definition of a name that is read is reported.
-func goCross(src map[string][]byte) map[string][]hit {
+func goCross(src, conf map[string][]byte) map[string][]hit {
 	type reader struct{ at, lib string }
 	names, keys := map[string]reader{}, map[string]reader{}
 	files := map[string][]token{}
@@ -464,17 +464,75 @@ func goCross(src map[string][]byte) map[string][]hit {
 	if len(names) == 0 && len(keys) == 0 {
 		return nil
 	}
+	// A name a call reads may stand for a configuration key: a typed key
+	// constant (Name K = `service.jwt.alg`, read as Name.GetString()) or
+	// a field set from an env read (Name: env.GetString("JWT_ALG")).
+	for _, rel := range rels {
+		toks := files[rel]
+		for i := 0; i+3 < len(toks); i++ {
+			r, ok := names[toks[i].text]
+			if toks[i].kind != tIdent || !ok {
+				continue
+			}
+			j := i + 1
+			if toks[j].kind == tIdent { // the key type in Name K = "..."
+				j++
+			}
+			if j+1 >= len(toks) || !(is(toks[j], tPunct, "=") || is(toks[j], tPunct, ":")) {
+				continue
+			}
+			v := toks[j+1]
+			if v.kind == tString {
+				if !algs[v.text] && strings.ContainsAny(v.text, "._") && !strings.ContainsAny(v.text, " /") {
+					if _, ok := keys[v.text]; !ok {
+						keys[v.text] = r
+					}
+				}
+				continue
+			}
+			k := j + 1
+			if k+2 < len(toks) && is(toks[k+1], tPunct, ".") && toks[k+2].kind == tIdent {
+				k += 2
+			}
+			if v.kind == tIdent && k+3 < len(toks) && is(toks[k+1], tPunct, "(") && toks[k+2].kind == tString && is(toks[k+3], tPunct, ")") {
+				if _, ok := keys[toks[k+2].text]; !ok {
+					keys[toks[k+2].text] = r
+				}
+			}
+		}
+	}
 	out := map[string][]hit{}
 	for _, rel := range rels {
 		toks := files[rel]
 		for i := 0; i+2 < len(toks); i++ {
 			t, next, val := toks[i], toks[i+1], toks[i+2]
 			switch {
-			case t.kind == tIdent && (t.text == "SetDefault" || t.text == "Setenv") && is(next, tPunct, "(") && val.kind == tString &&
-				i+4 < len(toks) && is(toks[i+3], tPunct, ",") && toks[i+4].kind == tString && algs[toks[i+4].text]:
+			case t.kind == tIdent && names[t.text].at != "" && is(next, tPunct, ".") && (val.text == "setDefault" || val.text == "SetDefault") &&
+				i+5 < len(toks) && is(toks[i+3], tPunct, "(") && toks[i+4].kind == tString && algs[toks[i+4].text] && is(toks[i+5], tPunct, ")"):
+				// Name.setDefault("HS256") on a typed key constant.
+				r := names[t.text]
+				out[rel] = append(out[rel], hit{language: "go", library: r.lib, role: "default", alg: toks[i+4].text, line: toks[i+4].line,
+					note: "default of " + t.text, reader: r.at})
+			case t.kind == tIdent && is(next, tPunct, "(") && val.kind == tString && i+5 < len(toks) && is(toks[i+3], tPunct, ",") &&
+				toks[i+4].kind == tString && algs[toks[i+4].text] && is(toks[i+5], tPunct, ")"):
+				// viper.SetDefault("key", "ALG"), os.Setenv, or an env helper
+				// such as getEnv("KEY", "ALG"), for a key a call reads.
 				if r, ok := keys[val.text]; ok {
 					out[rel] = append(out[rel], hit{language: "go", library: r.lib, role: "default", alg: toks[i+4].text, line: toks[i+4].line,
 						note: "default of " + val.text, reader: r.at})
+				}
+			case t.kind == tIdent && (is(next, tPunct, "=") || is(next, tPunct, ":")) && names[t.text].at != "" && val.kind == tIdent:
+				// Name: getEnv("KEY", "ALG") or cfg.Name = env.Or("KEY", "ALG"):
+				// the helper's default decides when the variable is unset.
+				j := i + 2
+				if j+2 < len(toks) && is(toks[j+1], tPunct, ".") && toks[j+2].kind == tIdent {
+					j += 2
+				}
+				if j+5 < len(toks) && is(toks[j+1], tPunct, "(") && toks[j+2].kind == tString && is(toks[j+3], tPunct, ",") &&
+					toks[j+4].kind == tString && algs[toks[j+4].text] && is(toks[j+5], tPunct, ")") {
+					r := names[t.text]
+					out[rel] = append(out[rel], hit{language: "go", library: r.lib, role: "default", alg: toks[j+4].text, line: toks[j+4].line,
+						note: "default of " + toks[j+2].text + " for " + t.text, reader: r.at})
 				}
 			case t.kind == tIdent && (is(next, tPunct, "=") || is(next, tPunct, ":")) && val.kind == tString && algs[val.text] &&
 				(i+3 >= len(toks) || !is(toks[i+3], tPunct, "=")):
@@ -486,7 +544,64 @@ func goCross(src map[string][]byte) map[string][]hit {
 			}
 		}
 	}
+	// Configuration files: a key a call reads (relaxed: signing-method,
+	// signing_method and SigningMethod are one key), or, under a key that
+	// mentions jwt, one that ends in the name a call reads (a mapstructure
+	// field: Jwt.SignMethod for c.SignMethod).
+	norm := map[string]reader{}
+	for k, r := range keys {
+		norm[propKey(k)] = r
+	}
+	crels := make([]string, 0, len(conf))
+	for rel := range conf {
+		crels = append(crels, rel)
+	}
+	sort.Strings(crels)
+	for _, rel := range crels {
+		for _, kv := range flatProps(rel, conf[rel]) {
+			if !algs[kv.value] {
+				continue
+			}
+			pk := propKey(kv.key)
+			r, ok := norm[pk]
+			if !ok && strings.Contains(pk, "jwt") {
+				segs := strings.Split(pk, ".")
+				for _, n := range sortedKeys(names) {
+					if propKey(n) == segs[len(segs)-1] {
+						r, ok = names[n], true
+						break
+					}
+				}
+			}
+			if ok {
+				out[rel] = append(out[rel], hit{language: "go", library: r.lib, role: "config", alg: kv.value, line: kv.line,
+					note: "key " + kv.key, reader: r.at})
+			}
+		}
+	}
 	return out
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// goConfig reports whether a file is read as configuration for Go
+// readers: YAML, including example copies, and .env.example (a real .env
+// is never read).
+func goConfig(rel string) bool {
+	b := strings.ToLower(path.Base(rel))
+	for _, sfx := range []string{"", ".example", ".sample", ".dist", ".template"} {
+		if strings.HasSuffix(b, ".yml"+sfx) || strings.HasSuffix(b, ".yaml"+sfx) {
+			return true
+		}
+	}
+	return b == ".env.example" || b == ".env.sample" || b == ".env.template"
 }
 
 func scanGo(data []byte) []hit {
@@ -652,7 +767,8 @@ func flatProps(rel string, data []byte) (out []struct {
 		key    string
 	}
 	var stack []level
-	yml := !strings.HasSuffix(rel, ".properties")
+	b := strings.ToLower(path.Base(rel))
+	yml := strings.Contains(b, ".yml") || strings.Contains(b, ".yaml")
 	for i, line := range strings.Split(string(data), "\n") {
 		if yml {
 			line = yamlComment.ReplaceAllString(line, "")
@@ -919,7 +1035,7 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 	var rels []string
 	perFile := map[string][]hit{}
 	py, node, gosrc := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
-	javaSrc, props := map[string][]byte{}, map[string][]byte{}
+	javaSrc, props, goConf := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
 	for _, rel := range r.Files() {
 		if testPathRE.MatchString(rel) {
 			continue
@@ -927,11 +1043,16 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 		switch strings.ToLower(path.Ext(rel)) {
 		case ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".java", ".kt", ".json", ".yaml", ".yml", ".properties":
 		default:
-			continue
+			if !goConfig(rel) {
+				continue
+			}
 		}
 		data, err := r.Read(rel)
 		if err != nil {
 			continue
+		}
+		if goConfig(rel) {
+			goConf[rel] = data
 		}
 		rels = append(rels, rel)
 		perFile[rel] = scanFile(rel, data)
@@ -962,7 +1083,7 @@ func Inventory(r *repo.Repo) (inScope, outOfScope []finding.Endpoint) {
 			perFile[rel] = append(perFile[rel], hs...)
 		}
 	}
-	for rel, hs := range goCross(gosrc) {
+	for rel, hs := range goCross(gosrc, goConf) {
 		perFile[rel] = append(perFile[rel], hs...)
 	}
 	for rel, hs := range javaCross(javaSrc, props) {

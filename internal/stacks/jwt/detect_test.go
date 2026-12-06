@@ -532,3 +532,57 @@ func TestDetectJavaAlgorithmSources(t *testing.T) {
 		"src/main/resources/application.yml:5 ES384 java/jjwt config P-384 | AUTH-STOPGAP recorded",
 	})
 }
+
+// Environment fallbacks in Go: a local set from os.Getenv with the
+// algorithm in an if, an env helper's default assigned to the field the
+// call reads, and the same helper read by key. A helper default for a key
+// nobody reads is not a site.
+func TestDetectGoEnvFallbacks(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"config/env.go": "package config\n\nfunc getEnv(k, d string) string {\n\tif v := os.Getenv(k); v != \"\" {\n\t\treturn v\n\t}\n\treturn d\n}\n\n" +
+			"func Load() *Config {\n\treturn &Config{\n\t\tSignAlg: getEnv(\"JWT_SIGN_ALG\", \"ES256\"),\n\t\tOther:   getEnv(\"OTHER_ALG\", \"RS512\"),\n\t}\n}\n\n" +
+			"func init() {\n\t_ = envOr(\"JWT_KEY_ALG\", \"PS384\")\n}\n",
+		"auth/token.go": "package auth\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\n" +
+			"func a() *jwt.Token {\n\talg := os.Getenv(\"JWT_ALG\")\n\tif alg == \"\" {\n\t\talg = \"RS256\"\n\t}\n\treturn jwt.New(jwt.GetSigningMethod(alg))\n}\n" +
+			"func b(c *config.Config) *jwt.Token { return jwt.New(jwt.GetSigningMethod(c.SignAlg)) }\n" +
+			"func c() *jwt.Token { return jwt.New(jwt.GetSigningMethod(os.Getenv(\"JWT_KEY_ALG\"))) }\n",
+	})
+	eps, err := Stack{}.Detect(repo.Open(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, rows(eps), []string{
+		"auth/token.go:8 RS256 go/golang-jwt constant ? | AUTH-JWT-CLASSICAL blocked",
+		"config/env.go:12 ES256 go/golang-jwt default P-256 | AUTH-JWT-CLASSICAL blocked",
+		"config/env.go:18 PS384 go/golang-jwt default ? | AUTH-JWT-CLASSICAL blocked",
+	})
+}
+
+// Go configuration files: a typed key constant read through .GetString()
+// with its setDefault and its value in config.yml.example (cservice-api's
+// shape), an env read whose key is set in .env.example, and a mapstructure
+// field set under a jwt section in YAML. A YAML key outside a jwt section
+// that only ends in the field name is not a site.
+func TestDetectGoConfigFiles(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"internal/config/config.go": "package config\n\ntype K string\n\nconst (\n\tServiceJWTSigningMethod K = `service.jwt.signing_method`\n)\n\n" +
+			"func init() {\n\tServiceJWTSigningMethod.setDefault(\"HS256\")\n}\n\n" +
+			"type Conf struct{ TokenAlg string; SignMethod string }\n\nfunc Load() Conf {\n\treturn Conf{TokenAlg: env.GetString(\"TOKEN_ALG\")}\n}\n",
+		"config.yml.example": "service:\n  jwt:\n    # Valid methods RS256, HS256\n    signing_method: RS256\n",
+		".env.example":       "PORT=8080\nTOKEN_ALG=ES256\n",
+		"configs/app.yaml":   "Jwt:\n  SignMethod: \"RS384\"\nOther:\n  SignMethod: PS512\n",
+		"auth/token.go": "package auth\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\n" +
+			"func a() *jwt.Token { return jwt.New(jwt.GetSigningMethod(config.ServiceJWTSigningMethod.GetString())) }\n" +
+			"func b(c config.Conf) *jwt.Token { return jwt.New(jwt.GetSigningMethod(c.TokenAlg)) }\n" +
+			"func d(c config.Conf) *jwt.Token { return jwt.New(jwt.GetSigningMethod(c.SignMethod)) }\n",
+	})
+	in, out := Inventory(repo.Open(dir))
+	same(t, rows(in), []string{
+		".env.example:2 ES256 go/golang-jwt config P-256 | AUTH-JWT-CLASSICAL blocked",
+		"config.yml.example:4 RS256 go/golang-jwt config ? | AUTH-JWT-CLASSICAL blocked",
+		"configs/app.yaml:2 RS384 go/golang-jwt config ? | AUTH-JWT-CLASSICAL blocked",
+	})
+	if len(out) != 1 || out[0].File != "internal/config/config.go" || out[0].Line != 10 || !strings.Contains(out[0].Attrs["detail"], "auth/token.go:5") {
+		t.Fatalf("out of scope: %+v", out)
+	}
+}
